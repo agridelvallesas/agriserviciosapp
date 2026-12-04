@@ -2154,8 +2154,8 @@ tfoot td{background:var(--gf);font-weight:700}
             <div class="fld"><label style="color:var(--f)">Festiva nocturna</label><input type="number" id="vt-7" value="13587"/></div>
             <div class="fld"><label style="color:var(--f)">Extra festiva nocturna</label><input type="number" id="vt-8" value="16175"/></div>
           </div>
-          <div style="font-size:10px;color:var(--g3);margin-top:6px">
-            Jornada diurna: 6:00am–7:00pm | Jornada nocturna: 7:01pm–5:59am | Límite ordinarias: 96h/quincena | Aux. transporte: cada 7.33h = 1 día (máx 15) hasta 30 jun 2026
+          <div id="vig-reglas" style="font-size:10px;color:var(--g3);margin-top:6px">
+            Jornada diurna: 6:00am–7:00pm | Jornada nocturna: 7:01pm–5:59am
           </div>
         </div>
 
@@ -3209,7 +3209,7 @@ tfoot td{background:var(--gf);font-weight:700}
                 <div><label style="font-size:11px;color:var(--g3)">Horas nocturnas</label><input type="number" id="rc-vigN" step="0.5" min="0" placeholder="0" oninput="rcCalcVig()"/></div>
                 <div><label style="font-size:11px;color:var(--g3)">Total horas</label><input type="text" id="rc-vigT" readonly value="0h"/></div>
               </div>
-              <div style="font-size:10px;color:#92400e;margin-top:6px">⚠ El pago se liquida en Nómina según tarifas vigentes y límite de 96h/quincena.</div>
+              <div id="vig-aviso-lim" style="font-size:10px;color:#92400e;margin-top:6px">⚠ El pago se liquida en Nómina según tarifas vigentes.</div>
             </div>
           </div>
           <div class="fld full"><label>Auxilio de alimentación (opcional)</label>
@@ -3354,6 +3354,7 @@ tfoot td{background:var(--gf);font-weight:700}
       <div id="desc-tabs" style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap">
         <button class="btn bn" id="desc-tab-saldos" onclick="descTab('saldos')">Saldos por persona</button>
         <button class="btn bg" id="desc-tab-qna" onclick="descTab('qna')">Qué descontar esta quincena</button>
+        <button class="btn bg" id="desc-tab-cfg" onclick="descTab('cfg')">Configuración</button>
       </div>
       <div id="desc-qna-barra" style="display:none;margin-bottom:12px"></div>
       <div id="desc-conteos" style="margin-bottom:12px"></div>
@@ -5781,7 +5782,8 @@ function addT(){
     +'</div>'
     +'<div id="viginfo'+n+'" style="font-size:10px;color:var(--f);margin-top:5px"></div>'
     +'<div class="alrt aw" style="margin-top:8px;font-size:10px;padding:5px 10px">'
-    +'⚠️ El pago se liquida en Nómina según tarifas vigentes y límite de 96h/quincena. Aquí solo se registran las horas.'
+    +'⚠️ El pago se liquida en Nómina según tarifas vigentes y límite de '
+    +(((typeof NOM_CFG!=='undefined'&&NOM_CFG.lim)||110))+'h/quincena. Aquí solo se registran las horas.'
     +'</div></div></div>';
   wrap.appendChild(div);
 }
@@ -7548,6 +7550,57 @@ function vigSegHoras(r){
   if(hn2>0) res[festSig?'nFest':'nOrd']+=hn2;
   return res;
 }
+
+// ── HORAS DE VIGILANCIA POR EL DIA EN QUE DE VERDAD OCURRIERON ────────────
+// Un turno nocturno arranca a las 6pm y sale a las 6am del dia siguiente, asi
+// que 6 de esas horas son del dia siguiente. Para el PAGO eso ya se tiene en
+// cuenta (el turno se parte en la medianoche y la madrugada lleva el festivo
+// del dia que llega). Pero las horas que cuentan para el AUXILIO DE
+// TRANSPORTE se venian sumando todas al dia del registro.
+//
+// Donde se nota: un turno de 24h del 15 le mete 6 horas a la primera quincena
+// que en realidad son del 16. Si la primera quincena ya llego al tope de 15
+// dias, esas 6 horas no valen nada alla, y a la segunda quincena le falta
+// justo un dia de auxilio.
+var VIG_DIAS_ORD = ['L','M','MI','J','V','S','D'];
+
+// El dia siguiente, en (semana, dia). Las semanas arrancan en lunes.
+function vigDiaSiguiente(sem, dia){
+  var i = VIG_DIAS_ORD.indexOf(String(dia));
+  if (i < 0) return null;
+  var n = parseInt(sem, 10);
+  if (isNaN(n)) return null;
+  if (i < 6) return {sem: String(n), dia: VIG_DIAS_ORD[i+1]};
+  return {sem: String(n+1), dia: 'L'};          // del domingo se pasa al lunes
+}
+
+// Reparte las horas de un turno entre el dia del registro y la madrugada del
+// siguiente. Usa el mismo corte que el pago: la hora de 6pm a 7pm cuenta como
+// diurna, de 7pm a medianoche son 5 horas del mismo dia, y lo que sobra es
+// madrugada del dia siguiente.
+function vigHorasPorDia(r){
+  var hd = (r && r.vigHd) || 0, hn = (r && r.vigHn) || 0;
+  if (!hd && !hn) return {hoy:0, sig:0};
+  if (hn > 0){ hd += 1; hn -= 1; }
+  var hn1 = Math.min(5, hn);
+  return {hoy: hd + hn1, sig: hn - hn1};
+}
+
+// Suma las horas de vigilancia que caen DENTRO de la quincena, contando cada
+// hora en el dia en que ocurrio. enQna(sem, dia) dice si ese dia es de la
+// quincena que se esta liquidando.
+function vigHorasDeQna(regs, enQna){
+  var h = 0;
+  (regs || []).forEach(function(r){
+    var p = vigHorasPorDia(r);
+    if (p.hoy > 0 && enQna(r.sem, r.dia)) h += p.hoy;
+    if (p.sig > 0){
+      var s = vigDiaSiguiente(r.sem, r.dia);
+      if (s && enQna(s.sem, s.dia)) h += p.sig;
+    }
+  });
+  return Math.round(h * 100) / 100;
+}
 function ilSemDeFecha(iso){
   var p=String(iso).split('-'); // yyyy-mm-dd
   if(p.length<3) return 1;
@@ -8033,6 +8086,7 @@ function cfgSyncVig(){
     var el=document.getElementById(map[k]);
     if(el) el.value=NOM_CFG[k];
   });
+  if(typeof vigPintarReglas==='function') vigPintarReglas();
 }
 
 function getCFG(){return NOM_CFG;}
@@ -8327,7 +8381,7 @@ function renderNomRows(rows){
       return '<span style="display:inline-block;background:var(--gf);border:1px solid var(--bd);border-radius:4px;padding:1px 6px;font-size:10px;margin:1px">S'+parseInt(d.sem)+': '+cs+(d.domSem>0?' &#128308;'+cop(d.domSem):'')+inferTag+'</span>';
     }).join('');
     // Días aux transp
-    var diasStr=r.dAux+'d'+(r.hVigTotal>0?' +'+Math.ceil(r.hVigTotal/(NOM_CFG.hat||7.33))+'v':'');
+    var diasStr=r.dAux+'d'+((r.hVigQna||0)>0?' +'+Math.min(15,Math.ceil(r.hVigQna/(NOM_CFG.hat||7.33)))+'v':'');
     // Celdas por semana: salario (S##) y, en grupo aparte, dominical REAL (Dom S##)
     var semCells=qnaSems.map(function(s){
       var v=salPorSem[s]||0;
@@ -8368,6 +8422,20 @@ function renderNomRows(rows){
     if(r.vigDetHoras&&r.vigDetHoras.length){
       vigHTML='<div style="margin-top:8px;padding:8px;background:var(--fs);border-radius:var(--rads);border-left:3px solid var(--f)">'
         +'<div style="font-size:11px;font-weight:700;color:var(--f);margin-bottom:6px">&#128295; Vigilancia NORTE &#x2014; '+Math.round((r.hVigTotal||0)*10)/10+'h total</div>'
+        +(function(){
+            // Las horas que se PAGAN aqui son las de los turnos grabados en la
+            // quincena. Las que cuentan para el AUXILIO son las que cayeron en
+            // el calendario de la quincena: un turno de noche del dia anterior
+            // deja 6 horas de madrugada que son de aqui, y el del ultimo dia se
+            // lleva 6 horas a la quincena siguiente.
+            var hq=Math.round((r.hVigQna||0)*10)/10, hp=Math.round((r.hVigTotal||0)*10)/10;
+            var div=NOM_CFG.hat||7.33;
+            var dd=hq>0?Math.min(15,Math.ceil(hq/div)):0;
+            var nota=(hq!==hp)
+              ? ' <span style="color:var(--g3)">(se pagan '+hp+'h; la diferencia son horas de madrugada que caen en otra quincena)</span>'
+              : '';
+            return '<div style="font-size:10.5px;margin-top:4px;color:var(--g3)">Auxilio transporte: <strong>'+hq+'h</strong> en el calendario de la quincena &divide; '+div+' = <strong>'+dd+' d&iacute;as</strong> (m&aacute;x 15) = <strong>'+cop(r.auxVig||0)+'</strong>'+nota+'</div>';
+          })()
         +r.vigDetHoras.map(function(h){return'<span style="display:inline-block;background:var(--w);border:1px solid var(--bd);border-radius:4px;padding:2px 8px;margin:2px;font-size:10px">'+h.tipo+': <strong>'+h.h+'h</strong> &times; '+cop(h.tar)+' = <strong>'+cop(h.val)+'</strong></span>';}).join('')
         +(r.domVigN>0?'<div style="font-size:11px;margin-top:4px;color:var(--f)">Dom/fest vig: <strong>'+cop(r.domVigN)+'</strong> | Aux alim vig: <strong>'+cop(r.auxAlimVig||0)+'</strong> | Aux transp vig: <strong>'+cop(r.auxVig||0)+'</strong></div>':'')
         +((r.vigDetHoras.reglaSems&&r.vigDetHoras.reglaSems.length)?'<div style="font-size:10.5px;margin-top:5px;padding:4px 7px;background:#fff7ed;border-left:3px solid #f59e0b;border-radius:3px;color:#92400e">&#9888; Semana '+r.vigDetHoras.reglaSems.join(', ')+': no alcanz&oacute; el m&iacute;nimo de horas &rarr; las festivas se pagaron como <strong>ordinarias</strong></div>':'')
@@ -8411,6 +8479,22 @@ function calcNom(){
 
   // Siempre cargar todas las semanas (caché ya limpiado arriba)
   var faltantes=semIds.slice();
+
+  // Y la semana ANTERIOR a la quincena. Un turno de noche que arranca el día
+  // antes de que empiece la quincena deja su madrugada (12am-6am) dentro de
+  // ella, y esas horas cuentan para el auxilio de transporte. Si no se carga
+  // esa semana, el turno no aparece y al trabajador le queda faltando un día
+  // de auxilio sin que nada lo avise.
+  (function(){
+    var p=parseInt(semIds[0],10);
+    if(!p || p<=1) return;                 // semana 1: ese turno sería del año anterior
+    var sa=String(p-1).padStart(2,'0');
+    if(semIds.includes(sa)) return;
+    var yaEsta=getAllRegs().some(function(r){
+      return String(r.sem).padStart(2,'0')===sa;
+    });
+    if(!yaEsta) faltantes.push(sa);
+  })();
   if(btn){btn.textContent='⏳ Cargando ('+faltantes.length+' semanas)...';btn.disabled=true;}
   if(tb) tb.innerHTML='<tr><td colspan="14" style="text-align:center;padding:30px;color:var(--g3)">⏳ Cargando registros completos de las semanas de la quincena...<br><small>Espera un momento, esto solo ocurre la primera vez</small></td></tr>';
 
@@ -8455,6 +8539,28 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
       if(esPrimera) return diaN>=(7-dQna+1); // últimos dQna días
       return diaN<=dQna; // primeros dQna días
     };
+  });
+
+  // ¿Este día (semana + día) cae dentro de la quincena que se está liquidando?
+  function enQnaDia(sem, dia){
+    var ch = semDiasEnQna[String(parseInt(sem, 10)).padStart(2, '0')];
+    return !!(ch && ch(dia));
+  }
+
+  // Turnos de vigilancia que arrancan el día ANTES de que empiece la quincena.
+  // Su madrugada (12am-6am) sí cae dentro, y esas horas cuentan para el
+  // auxilio de transporte de ESTA quincena, no de la anterior.
+  // Ej.: el turno de 24h del domingo 15 deja 6 horas el lunes 16.
+  var vigBordeByEmp = {};
+  getAllRegs().forEach(function(r){
+    if(!r.esVig) return;
+    if(filtCo && r.coord !== filtCo) return;
+    if(semIds.includes(r.sem)) return;            // esas ya vienen en allR
+    var p = vigHorasPorDia(r);
+    if(p.sig <= 0) return;                        // ese turno no pasa de medianoche
+    var sig = vigDiaSiguiente(r.sem, r.dia);
+    if(!sig || !enQnaDia(sig.sem, sig.dia)) return;
+    (vigBordeByEmp[r.ced] = vigBordeByEmp[r.ced] || []).push(r);
   });
 
   allR.forEach(function(r){
@@ -8953,6 +9059,11 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
     // ── VIGILANCIA NORTE para este empleado ──
     var salVigN=0,domVigN=0,ajDomVigN=0,auxAlimVigN=0,hVigTotal=0;
     var vigTurnos=vigNorteByEmp[emp.ced]||[];
+    // Horas de vigilancia contadas por el día en que DE VERDAD ocurrieron: es
+    // lo que cuenta para el auxilio de transporte. Recoge la madrugada del
+    // turno que arrancó el día antes de la quincena y deja por fuera la del
+    // último día, que ya pertenece a la quincena siguiente.
+    var hVigQna=vigHorasDeQna(vigTurnos.concat(vigBordeByEmp[emp.ced]||[]), enQnaDia);
     if(vigTurnos.length){
       var T=getCFG();
       var DOM_MIN_V=T.dom||105055;
@@ -9041,7 +9152,9 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
 
     // ── AUX TRANSPORTE CONSOLIDADO (máximo $249.095 = AUX_QNA*2) ──
     var auxLabP=Math.round((Math.min(15,dAuxTotal)/15)*AUX_QNA);
-    var auxVigDias=hVigTotal>0?Math.min(15,Math.ceil(hVigTotal/(NOM_CFG.hat||7.33))):0;
+    // El auxilio se mide con las horas que cayeron en el calendario de la
+    // quincena (hVigQna), no con las del día en que quedó grabado el turno.
+    var auxVigDias=hVigQna>0?Math.min(15,Math.ceil(hVigQna/(NOM_CFG.hat||7.33))):0;
     var auxVigP=Math.round((auxVigDias/15)*AUX_QNA);
     // Total aux transporte no puede superar $249.095 (mensual = 2 quincenas)
     var auxTotal=Math.min(auxLabP+auxVigP, AUX_QNA); // máximo $124.547/quincena
@@ -9127,7 +9240,7 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
     rows.push({emp:emp.emp,ced:emp.ced,coord:emp.coord,sede:empSede,det:det,novs:novLista,dAux:dAuxTotal,dAuxVig:auxVigDias,dAuxTot:dAuxTotal+auxVigDias,
       sal:salQ,dom:domQ,ajDom:ajDomQ,ajMin:ajMin,
       vigN:salVigN,domVigN:domVigN,ajDomVigN:ajDomVigN,
-      vigDetHoras:vigDetHoras,hVigTotal:hVigTotal,
+      vigDetHoras:vigDetHoras,hVigTotal:hVigTotal,hVigQna:hVigQna,
       alim:alimQ,auxAlimVig:auxAlimVigN,
       auxLab:auxLabP,auxVig:auxVigP,auxTotal:auxTotal,tot:tot});
   });
@@ -12390,6 +12503,23 @@ function filtTar(){
 // ══════════════════════════════════════════
 var VIG_TURNOS=[];
 
+// El renglon de reglas bajo las tarifas. Se arma con lo que diga Configuracion:
+// antes estaba escrito a mano y decia 96h y 7.33 cuando la configuracion ya
+// tenia 110h y otro divisor.
+function vigPintarReglas(){
+  var el=document.getElementById('vig-reglas');
+  if(!el) return;
+  var lim=(typeof NOM_CFG!=='undefined'&&NOM_CFG.lim)||110;
+  var hat=(typeof NOM_CFG!=='undefined'&&NOM_CFG.hat)||7.33;
+  el.innerHTML='Jornada diurna: 6:00am&ndash;7:00pm | Jornada nocturna: 7:01pm&ndash;5:59am'
+    +' | L&iacute;mite ordinarias: <strong>'+lim+'h/quincena</strong>'
+    +' | Aux. transporte: cada <strong>'+hat+'h</strong> = 1 d&iacute;a (m&aacute;x 15)'
+    +' | La madrugada (12am&ndash;6am) cuenta en el d&iacute;a siguiente';
+  var av=document.getElementById('vig-aviso-lim');
+  if(av) av.innerHTML='&#9888; El pago se liquida en N&oacute;mina seg&uacute;n tarifas vigentes'
+    +' y l&iacute;mite de <strong>'+lim+'h/quincena</strong>.';
+}
+
 function getVT(){
   // Usar NOM_CFG (que ya carga de localStorage al iniciar) como fuente principal
   // Los inputs vt-1..8 del módulo vigilancia también se sincronizan con NOM_CFG
@@ -12478,40 +12608,51 @@ function liquidarVig(){
     var h={dOrd:0,nOrd:0,dFest:0,nFest:0,xDOrd:0,xNOrd:0,xDFest:0,xNFest:0};
     var totalH=0, trabajoDom=false, ordDisp=LIMITE;
 
-    emp.turnos.forEach(function(t){
-      var fest=t.domFest;
-      if(fest)trabajoDom=true;
+    // Los turnos se procesan en orden de fecha: el tope de horas ordinarias se
+    // llena cronologicamente, no en el orden en que se fueron agregando.
+    emp.turnos.slice().sort(function(a,b){
+      return String(a.fecha||'').localeCompare(String(b.fecha||''));
+    }).forEach(function(t){
+      // Un turno de noche arranca a las 6pm y sale a las 6am del dia siguiente.
+      // Se parte en tres pedazos, igual que en la liquidacion de la quincena:
+      //   6pm-7pm   -> cuenta como diurna del dia que arranca
+      //   7pm-12am  -> nocturna del dia que arranca (5 horas)
+      //   12am-6am  -> nocturna del dia SIGUIENTE, con el festivo de ESE dia
+      // Antes todo el turno llevaba una sola marca dom/fest, la del dia en que
+      // arrancaba, asi que la madrugada se pagaba con el festivo equivocado.
+      var f=new Date(String(t.fecha||'')+'T12:00:00');
+      var valida=!isNaN(f.getTime());
+      var festDia=valida?esDomFest(f):!!t.domFest;
+      var festSig=valida?esDomFest(new Date(f.getTime()+24*3600*1000)):festDia;
 
-      // Descomponer nocturnas: 1h diurna (6pm-7pm) + resto nocturnas
-      var hd=t.hd;
-      var hn=t.hn;
-      if(hn>0){
-        var hDN=Math.min(1,hn);
-        hd+=hDN;
-        hn-=hDN;
-      }
+      var hd=t.hd, hn=t.hn;
+      if(hn>0){ hd+=1; hn-=1; }
+      var hn1=Math.min(5,hn), hn2=hn-hn1;
 
-      var tot_t=hd+hn;
-      totalH+=tot_t;
+      var segs=[];
+      if(hd>0)  segs.push({h:hd,  fest:festDia, tipo:'D', madrugada:false});
+      if(hn1>0) segs.push({h:hn1, fest:festDia, tipo:'N', madrugada:false});
+      if(hn2>0) segs.push({h:hn2, fest:festSig, tipo:'N', madrugada:true});
 
-      var ordEste=Math.min(tot_t,ordDisp);
-      var extEste=tot_t-ordEste;
-      ordDisp-=ordEste;
+      totalH+=hd+hn;
 
-      var pD=tot_t>0?hd/tot_t:0;
-      var pN=tot_t>0?hn/tot_t:0;
+      segs.forEach(function(sg){
+        // Trabajar la madrugada de un domingo no quita el dominical de
+        // descanso (mismo criterio que usa la liquidacion de la quincena).
+        if(sg.fest && !sg.madrugada) trabajoDom=true;
 
-      if(!fest){
-        h.dOrd+=Math.round(ordEste*pD*100)/100;
-        h.nOrd+=Math.round(ordEste*pN*100)/100;
-        h.xDOrd+=Math.round(extEste*pD*100)/100;
-        h.xNOrd+=Math.round(extEste*pN*100)/100;
-      } else {
-        h.dFest+=Math.round(ordEste*pD*100)/100;
-        h.nFest+=Math.round(ordEste*pN*100)/100;
-        h.xDFest+=Math.round(extEste*pD*100)/100;
-        h.xNFest+=Math.round(extEste*pN*100)/100;
-      }
+        var ordEste=Math.min(sg.h, ordDisp); if(ordEste<0) ordEste=0;
+        var extEste=sg.h-ordEste;
+        ordDisp-=ordEste;
+
+        if(!sg.fest){
+          if(sg.tipo==='D'){ h.dOrd+=ordEste; h.xDOrd+=extEste; }
+          else             { h.nOrd+=ordEste; h.xNOrd+=extEste; }
+        } else {
+          if(sg.tipo==='D'){ h.dFest+=ordEste; h.xDFest+=extEste; }
+          else             { h.nFest+=ordEste; h.xNFest+=extEste; }
+        }
+      });
     });
 
     var salOrd=Math.round(h.dOrd*T.t1+h.nOrd*T.t3);
@@ -12586,7 +12727,7 @@ function liquidarVig(){
           +d.tipo+': <strong>'+d.h+'h</strong> × '+cop(d.tar)+' = <strong>'+cop(d.val)+'</strong></span>';
       }).join('')+'</div>'
       +(r.domDesc>0?'<div style="margin-top:6px;font-size:11px;color:var(--v)">✅ Domingo descanso (≥48h sin domingos trabajados): <strong>'+cop(r.domDesc)+'</strong></div>':'')
-      +'<div style="margin-top:5px;font-size:11px;color:var(--g3)">Aux. transporte: '+Math.round(r.totalH*10)/10+'h ÷ 7.33 = '+Math.ceil(r.totalH/7.33)+' días → <strong>'+r.diasAux+' días</strong> (máx 15) = <strong>'+cop(r.auxTransp)+'</strong></div>'
+      +'<div style="margin-top:5px;font-size:11px;color:var(--g3)">Aux. transporte: '+Math.round(r.totalH*10)/10+'h ÷ '+(NOM_CFG.hat||7.33)+' = '+Math.ceil(r.totalH/(NOM_CFG.hat||7.33))+' días → <strong>'+r.diasAux+' días</strong> (máx 15) = <strong>'+cop(r.auxTransp)+'</strong></div>'
       +'<div style="margin-top:6px;font-size:14px;font-weight:700;color:var(--v)">TOTAL: '+cop(r.total)+'</div>'
       +'</div>';
   }).join('');
@@ -13430,8 +13571,11 @@ function calcIco(){
   });
 
   var T=getVT();
-  var AUX_QNA=Math.round(249095/2);
-  var H_AUX=7.33;
+  // Estos dos salen de Configuracion. Antes estaban escritos a mano (7.33 y
+  // 249095) y esta pantalla contradecia a la liquidacion cuando Farid cambiaba
+  // las horas/dia: con 84h una decia 14 dias y la otra 12.
+  var AUX_QNA=Math.round((NOM_CFG.at||249095)/2);
+  var H_AUX=NOM_CFG.hat||7.33;
 
   // Calcular vigilancia por empleado dentro de cada coordinador
   Object.values(byCoord).forEach(function(bc){
@@ -13888,7 +14032,11 @@ function brExcel(){
 // CONSOLIDADO NÓMINA
 // ══════════════════════════════════════════
 var DOM_MIN=105055; // dominical mínimo garantizado 2026
-var AUX_QNA=124547; // aux transporte quincena 2026
+// Auxilio de transporte por quincena. Sale de Configuracion (auxilio mensual
+// entre 2); antes estaba escrito a mano y no se movia al cambiarlo alla.
+// Se pregunta cada vez que se usa, no al cargar la pagina: la configuracion
+// del servidor llega despues y antes quedaba congelado el valor por defecto.
+function auxQnaCfg(){ return Math.round(((typeof NOM_CFG!=='undefined'&&NOM_CFG.at)||249095)/2); }
 
 function initNomCons(){
   // Poblar quincenas — siempre repoblar para asegurar que aparezcan
@@ -14018,7 +14166,7 @@ function calcNomCons(){
     }
 
     // Aux transporte prorrateado
-    var auxTransp=numDias>0?Math.round((Math.min(numDias,15)/15)*AUX_QNA):0;
+    var auxTransp=numDias>0?Math.round((Math.min(numDias,15)/15)*auxQnaCfg()):0;
 
     var total=e.salLabores+totalDom+ajusteDom+salVig+(e.auxAlim||0)+auxAlimVig+auxTransp;
 
@@ -14426,7 +14574,265 @@ function sortTable(tableId,colIdx,isNum){
   });
 }
 
-function expCSV(tabId,nom){var t=document.getElementById(tabId);if(!t)return;var rows=[];t.querySelectorAll('tr').forEach(function(tr){var row=[];tr.querySelectorAll('th,td').forEach(function(td){if(td.classList.contains('no-print'))return;row.push('"'+td.innerText.replace(/"/g,'""').replace(/\n/g,' ')+'"');});if(row.length)rows.push(row.join(','));});var csv='\uFEFF'+rows.join('\n');var blob=new Blob([csv],{type:'text/csv;charset=utf-8;'});var url=URL.createObjectURL(blob);var a=document.createElement('a');a.href=url;a.download=nom+'_'+new Date().toISOString().slice(0,10)+'.csv';a.click();URL.revokeObjectURL(url);}
+// ══════════════════════════════════════════════════════════════════════════
+// EXPORTAR UNA TABLA DE LA PANTALLA A EXCEL
+// ══════════════════════════════════════════════════════════════════════════
+// Por que esto existe:
+// cop() escribe la plata como la escribimos en Colombia: "$276.000", con el
+// punto como separador de miles. Si eso se manda a Excel como TEXTO, un Excel
+// configurado en ingles lee ese punto como coma decimal y guarda 276, no
+// 276.000. Por eso aqui no se manda el texto de la pantalla: se manda el
+// NUMERO pelado y, aparte, el formato con que mostrarlo. Asi no importa como
+// este configurado el Excel de quien abra el archivo.
+//
+// Convierte el texto que se VE en una celda al valor que Excel debe recibir.
+// Devuelve {v: valor, t: 'n' numero | 's' texto | 'd' fecha, z: formato}
+function xlCelda(txt){
+  var s = String(txt == null ? '' : txt)
+            .replace(/[\u00a0\u202f\u2009]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+  if (!s || /^[-\u2013\u2014\u2212]$/.test(s)) return {v:'', t:'s', z:null};
+
+  // porcentajes: "12,34%" o "12.34%"
+  var mp = s.match(/^(-?)(\d{1,3}(?:\.\d{3})+|\d+)([.,](\d+))?\s*%$/);
+  if (mp){
+    var pe = mp[2].replace(/\./g,''), pd = mp[4] || '';
+    var pn = parseFloat(pe + (pd ? '.' + pd : ''));
+    if (!isFinite(pn)) return {v:s, t:'s', z:null};
+    if (mp[1]) pn = -pn;
+    return {v:pn, t:'n', z:'0' + (pd ? '.' + new Array(pd.length+1).join('0') : '') + '"%"'};
+  }
+
+  // plata y numeros: $ opcional, miles con punto, decimales con coma o punto
+  var m = s.match(/^(-?)\s*\$?\s*(-?)(\d{1,3}(?:\.\d{3})+|\d+),(\d+)$/)
+       || s.match(/^(-?)\s*\$?\s*(-?)(\d{1,3}(?:\.\d{3})+)()$/)
+       || s.match(/^(-?)\s*\$?\s*(-?)(\d+)\.(\d{1,2})$/)
+       || s.match(/^(-?)\s*\$?\s*(-?)(\d+)()$/);
+  if (m){
+    var ent = m[3].replace(/\./g,''), dec = m[4] || '';
+    var num = parseFloat(ent + (dec ? '.' + dec : ''));
+    if (!isFinite(num)) return {v:s, t:'s', z:null};
+    if (m[1] === '-' || m[2] === '-') num = -num;
+    var ceros = dec ? '.' + new Array(dec.length+1).join('0') : '';
+    var z;
+    if (s.indexOf('$') >= 0)        z = '$#,##0' + ceros;
+    else if (dec)                   z = '#,##0' + ceros;
+    else if (m[3].indexOf('.') >= 0) z = '#,##0';
+    else                            z = '0';   // cedula, semana, conteo: sin puntos
+    return {v:num, t:'n', z:z};
+  }
+
+  // fechas
+  var f = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?$/);
+  if (f) return xlArmaFecha(+f[1], +f[2], +f[3], f[4], f[5]);
+  var g = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T](\d{2}):(\d{2}))?$/);
+  if (g) return xlArmaFecha(+g[3], +g[2], +g[1], g[4], g[5]);
+
+  return {v:s, t:'s', z:null};
+}
+function xlArmaFecha(a, me, d, hh, mm){
+  if (me < 1 || me > 12 || d < 1 || d > 31) return {v:'', t:'s', z:null};
+  var dt = new Date(a, me-1, d, hh ? +hh : 0, mm ? +mm : 0);
+  if (isNaN(dt.getTime()) || dt.getMonth() !== me-1 || dt.getDate() !== d)
+    return {v:'', t:'s', z:null};
+  return {v:dt, t:'d', z: hh ? 'dd/mm/yyyy hh:mm' : 'dd/mm/yyyy'};
+}
+// Numero de serie de fecha de Excel (dias desde el 30/12/1899)
+function xlFechaSerial(d){
+  var dias = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(1899,11,30);
+  return dias/86400000 + (d.getHours()*3600 + d.getMinutes()*60 + d.getSeconds())/86400;
+}
+// El numero pelado, para el portapapeles
+function xlPlano(txt){
+  var c = xlCelda(txt);
+  if (c.t === 'n') return String(c.v);
+  if (c.t === 'd'){
+    var p = function(x){ return (x<10?'0':'') + x; };
+    var f = c.v.getFullYear() + '-' + p(c.v.getMonth()+1) + '-' + p(c.v.getDate());
+    return /hh/.test(c.z||'') ? f + ' ' + p(c.v.getHours()) + ':' + p(c.v.getMinutes()) : f;
+  }
+  return String(c.v == null ? '' : c.v);
+}
+
+// Lee una tabla de la pantalla y la vuelve una rejilla, respetando colspan y
+// rowspan: si no, la fila de TOTAL (que usa colspan) queda corrida y los
+// totales caen debajo de la columna equivocada.
+// Salta las columnas marcadas no-print y las filas que un filtro tenga ocultas.
+function xlLeerTabla(tabId){
+  var t = document.getElementById(tabId);
+  if (!t) return null;
+  var visible = !!t.offsetParent;     // si la tabla no se ve, no se filtra por visibilidad
+  var vacia = function(){ return {v:'', t:'s', z:null}; };
+  var filas = [], tipos = [], nCols = 0, ocupadas = {};
+  Array.prototype.forEach.call(t.querySelectorAll('tr'), function(tr){
+    if (visible && tr.offsetParent === null) return;
+    var zona = tr.closest('thead') ? 'h' : (tr.closest('tfoot') ? 'f' : 'b');
+    var fila = [], col = 0;
+    var libre = function(){ while (ocupadas[col] > 0){ fila[col] = vacia(); col++; } };
+    Array.prototype.forEach.call(tr.children, function(td){
+      if (td.tagName !== 'TD' && td.tagName !== 'TH') return;
+      if (td.classList.contains('no-print')) return;
+      libre();
+      var cs = parseInt(td.getAttribute('colspan') || '1', 10) || 1;
+      var rs = parseInt(td.getAttribute('rowspan') || '1', 10) || 1;
+      // Celdas que en vez de texto tienen una casilla o una lista: se toma lo
+      // que este escogido o escrito. Sin esto, una lista exporta el texto de
+      // TODAS sus opciones pegadas, y una casilla exporta vacio.
+      var campo = td.querySelector('input,select,textarea');
+      var txt;
+      if (campo && campo.tagName === 'SELECT'){
+        txt = campo.options[campo.selectedIndex] ? campo.options[campo.selectedIndex].text : '';
+      } else {
+        txt = td.innerText == null ? td.textContent : td.innerText;
+        if (!String(txt || '').trim() && campo)
+          txt = (campo.type === 'checkbox' || campo.type === 'radio')
+                  ? (campo.checked ? 'S\u00ed' : 'No')
+                  : campo.value;
+      }
+      fila[col] = (zona === 'h')
+        ? {v:String(txt||'').replace(/\s+/g,' ').trim(), t:'s', z:null}
+        : xlCelda(txt);
+      for (var k = 1; k < cs; k++) fila[col+k] = vacia();
+      if (rs > 1) for (var j = 0; j < cs; j++) ocupadas[col+j] = rs;
+      col += cs;
+    });
+    Object.keys(ocupadas).forEach(function(k){ if (ocupadas[k] > 0) ocupadas[k]--; });
+    for (var i = 0; i < col; i++) if (!fila[i]) fila[i] = vacia();
+    if (col){ filas.push(fila); tipos.push(zona); if (col > nCols) nCols = col; }
+  });
+  return filas.length ? {filas:filas, tipos:tipos, nCols:nCols} : null;
+}
+
+// Exporta la tabla a un .xlsx de verdad, con los numeros como numeros.
+function expTablaExcel(tabId, nom){
+  var d = xlLeerTabla(tabId);
+  if (!d){ alert('No hay nada que exportar en esta tabla.'); return; }
+  var archivo = String(nom||'tabla') + '_' + new Date().toISOString().slice(0,10);
+  consCargarSheetJS(function(listo){
+    if (!listo){ expTablaXls(d, archivo); return; }   // sin internet: se baja un .xls
+    var ws = {}, anchos = [];
+    d.filas.forEach(function(fila, r){
+      var esCab = d.tipos[r] === 'h', esPie = d.tipos[r] === 'f';
+      fila.forEach(function(c, i){
+        var largo = String(c.t === 'd' ? 'dd/mm/yyyy' : (c.v == null ? '' : c.v)).length;
+        if (!anchos[i] || largo > anchos[i]) anchos[i] = largo;
+        if (c.t === 's' && c.v === '') return;        // celda vacia: no se escribe
+        var cel;
+        if (c.t === 'd') cel = {t:'n', v:xlFechaSerial(c.v), z:c.z};
+        else { cel = {t:c.t, v:c.v}; if (c.z) cel.z = c.z; }
+        if (esCab) cel.s = {font:{bold:true, color:{rgb:'FFFFFF'}},
+                            fill:{fgColor:{rgb:'1F2937'}},
+                            alignment:{horizontal:'center', wrapText:true}};
+        else if (esPie) cel.s = {font:{bold:true}, fill:{fgColor:{rgb:'F3F4F6'}}};
+        ws[XLSX.utils.encode_cell({r:r, c:i})] = cel;
+      });
+    });
+    ws['!ref'] = XLSX.utils.encode_range({s:{r:0,c:0}, e:{r:d.filas.length-1, c:d.nCols-1}});
+    ws['!cols'] = anchos.map(function(a){ return {wch: Math.min(Math.max((a||6)+2, 8), 42)}; });
+    // filtro sobre los datos, sin incluir la fila de TOTAL
+    var rCab = d.tipos.indexOf('h');
+    var rUlt = d.filas.length - 1;
+    while (rUlt > 0 && d.tipos[rUlt] === 'f') rUlt--;
+    if (rCab >= 0 && rUlt > rCab)
+      ws['!autofilter'] = {ref: XLSX.utils.encode_range({s:{r:rCab,c:0}, e:{r:rUlt, c:d.nCols-1}})};
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, String(nom||'Datos').replace(/[\\\/?*\[\]:]/g,' ').slice(0,28) || 'Datos');
+    XLSX.writeFile(wb, archivo + '.xlsx');
+  });
+}
+// Respaldo sin internet: un .xls en formato HTML. Excel lo abre y respeta los
+// numeros porque van en x:num, no como texto con puntos.
+function expTablaXls(d, archivo){
+  var h = '<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head>'
+        + '<meta charset="utf-8"></head><body><table border="1">';
+  d.filas.forEach(function(fila, r){
+    var cab = d.tipos[r] === 'h';
+    h += '<tr>';
+    fila.forEach(function(c){
+      var et = cab ? 'th' : 'td', est = '', val = '', attr = '';
+      if (c.t === 'n'){
+        attr = ' x:num="' + c.v + '"';
+        est = ' style="mso-number-format:\'' + String(c.z||'0').replace(/([#,.$%"])/g,'\\$1') + '\'"';
+        val = String(c.v);
+      } else if (c.t === 'd'){
+        attr = ' x:num="' + xlFechaSerial(c.v) + '"';
+        est = ' style="mso-number-format:\'dd\\/mm\\/yyyy\'"';
+        val = xlPlano(c.v);
+      } else {
+        est = ' style="mso-number-format:\'\\@\'"';
+        val = String(c.v == null ? '' : c.v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      }
+      h += '<' + et + attr + est + '>' + val + '</' + et + '>';
+    });
+    h += '</tr>';
+  });
+  h += '</table></body></html>';
+  var blob = new Blob(['\ufeff' + h], {type:'application/vnd.ms-excel;charset=utf-8'});
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url; a.download = archivo + '.xls'; a.click();
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 1500);
+}
+// Los 14 botones viejos siguen llamando expCSV: se deja apuntando al nuevo.
+function expCSV(tabId, nom){ return expTablaExcel(tabId, nom); }
+
+// ── COPIAR Y PEGAR EN EXCEL ───────────────────────────────────────────────
+// Al copiar de una tabla, el navegador manda el texto tal como se ve
+// ("$276.000") y Excel lo vuelve a leer mal. Aqui se reemplaza lo que va al
+// portapapeles por los numeros pelados, en texto y en HTML con x:num.
+function tablaCopiarParaExcel(e){
+  var sel = window.getSelection && window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+  var dentro = function(nodo){
+    var el = nodo && (nodo.nodeType === 1 ? nodo : nodo.parentElement);
+    return el && el.closest ? el.closest('table') : null;
+  };
+  var ta = dentro(sel.anchorNode), tb = dentro(sel.focusNode);
+  if (!ta || ta !== tb) return;                 // no es una seleccion dentro de una sola tabla
+  if (ta.closest('[contenteditable="true"]')) return;
+
+  var frag = sel.getRangeAt(0).cloneContents();
+  var filas = [];
+  Array.prototype.forEach.call(frag.querySelectorAll('tr'), function(tr){
+    var f = [];
+    Array.prototype.forEach.call(tr.querySelectorAll('th,td'), function(td){
+      if (td.classList.contains('no-print')) return;
+      f.push(xlCelda(td.innerText == null ? td.textContent : td.innerText));
+    });
+    if (f.length) filas.push(f);
+  });
+  if (!filas.length){
+    var t = (frag.textContent || '').trim();
+    if (!t) return;
+    filas = [[xlCelda(t)]];
+  }
+
+  var texto = filas.map(function(f){
+    return f.map(function(c){ return xlPlano(c.t === 'd' ? c.v : c.v); }).join('\t');
+  }).join('\r\n');
+
+  var html = '<table>' + filas.map(function(f){
+    return '<tr>' + f.map(function(c){
+      if (c.t === 'n')
+        return '<td x:num="' + c.v + '" style="mso-number-format:\''
+             + String(c.z||'0').replace(/([#,.$%"])/g,'\\$1') + '\'">' + c.v + '</td>';
+      if (c.t === 'd')
+        return '<td x:num="' + xlFechaSerial(c.v) + '" style="mso-number-format:\'dd\\/mm\\/yyyy\'">'
+             + xlPlano(c.v) + '</td>';
+      return '<td style="mso-number-format:\'\\@\'">'
+           + String(c.v == null ? '' : c.v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+           + '</td>';
+    }).join('') + '</tr>';
+  }).join('') + '</table>';
+
+  try {
+    e.clipboardData.setData('text/plain', texto);
+    e.clipboardData.setData('text/html', html);
+    e.preventDefault();
+  } catch(_){ /* si el navegador no deja, se copia como siempre */ }
+}
+document.addEventListener('copy', tablaCopiarParaExcel);
 </script>
 
 <!-- ═══════════════════════════════════════════
@@ -26992,11 +27398,269 @@ function descPlata(v){
 var DESC_VISTA = 'saldos';
 var DESC_QNA = null;
 
+// ── Configuración del módulo ───────────────────────────────────────
+var DESC_CFG = null;
+
+var DESC_REGLA_LARGA = {
+  mitad: 'Media cuota en cada quincena',
+  primera: 'La cuota completa en la 1a quincena',
+  quincenal: 'El tercero manda el valor de cada quincena'
+};
+
+function descCfgCargar(){
+  var c = document.getElementById('desc-cont');
+  if(c) c.innerHTML = '<div style="padding:28px;text-align:center;color:var(--g3)">Cargando…</div>';
+  encPost({accion:'descConfig'}).then(function(d){
+    if(!d || !d.ok){
+      if(c) c.innerHTML = (d && d.cod === 'FALTA_TABLA')
+        ? '<div class="card" style="border-left:3px solid #b45309">'
+          + '<div style="font-weight:700;color:#b45309">Falta correr un archivo en Supabase</div>'
+          + '<div style="font-size:12.5px;color:var(--g2);margin-top:6px">'
+          + 'Corra <code>54_configuracion_descuentos.sql</code> y vuelva a entrar.</div></div>'
+        : '<div class="card" style="color:var(--r)">'+encEsc((d&&d.error)||'?')+'</div>';
+      return;
+    }
+    DESC_CFG = d;
+    descCfgPintar();
+  });
+}
+
+function descCfgPintar(){
+  var c = document.getElementById('desc-cont');
+  if(!c || !DESC_CFG) return;
+  var d = DESC_CFG;
+  var cc = document.getElementById('desc-conteos'); if(cc) cc.innerHTML = '';
+
+  var h = '';
+
+  // ── los ajustes generales ──
+  h += '<div class="card" style="margin-bottom:12px">'
+    + '<div class="ct" style="justify-content:flex-start"><svg class="ict"><use href="#i-settings"/></svg> Ajustes generales</div>'
+    + '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">'
+    + '<div style="min-width:240px">'
+    +   '<div class="fld" style="margin:0"><label>Un saldo cuenta como deuda desde</label>'
+    +   '<input type="text" id="cfg-umbral" value="'+d.config.umbral_deuda+'"/></div>'
+    +   '<div style="font-size:11px;color:var(--g3);margin-top:4px;max-width:300px">'
+    +   'Por debajo de eso se toma como redondeo. Las cuotas traen decimales y dejan saldos de '
+    +   'uno o dos pesos que no son deuda.</div>'
+    + '</div>'
+    + '<div style="min-width:260px">'
+    +   '<div class="fld" style="margin:0"><label>Si la cuota del mes es impar, el peso que sobra va en</label>'
+    +   '<select id="cfg-peso">'
+    +     '<option value="primera"'+(d.config.peso_impar==='primera'?' selected':'')+'>La primera quincena</option>'
+    +     '<option value="segunda"'+(d.config.peso_impar==='segunda'?' selected':'')+'>La segunda quincena</option>'
+    +   '</select></div>'
+    +   '<div style="font-size:11px;color:var(--g3);margin-top:4px;max-width:320px">'
+    +   'Una cuota de $32.727 no se parte en dos iguales. Con esto una quincena lleva $16.364 y la otra '
+    +   '$16.363, y la suma da exacto.</div>'
+    + '</div>'
+    + '<div style="min-width:200px">'
+    +   '<div class="fld" style="margin:0"><label>Avisar si una jornada pasa de</label>'
+    +   '<input type="text" id="cfg-jornada" value="'+d.config.aviso_jornada_grande+'"/></div>'
+    +   '<div style="font-size:11px;color:var(--g3);margin-top:4px;max-width:260px">'
+    +   'Personas en una jornada de reinducción.</div>'
+    + '</div>'
+    + '<button class="btn bn" style="height:36px;margin-top:18px" onclick="descCfgGuardar()">Guardar ajustes</button>'
+    + '</div></div>';
+
+  // ── los conceptos huérfanos, que es lo que hay que resolver ──
+  if(d.huerfanos.length){
+    h += '<div class="card" style="margin-bottom:12px;border-left:3px solid #b45309">'
+      + '<div style="font-weight:700;font-size:13.5px;color:#b45309">Conceptos de nómina sin tercero · '+d.total_huerfanos+'</div>'
+      + '<div style="font-size:11.5px;color:var(--g2);margin-top:3px;max-width:760px">'
+      + 'Estos aparecen en los acumulados pero no están asignados a ningún tercero, así que la app no los '
+      + 'cuenta como pagos. Casi todos son correctos aquí (salarios, auxilios). Si alguno sí es un descuento '
+      + 'a un tercero, asígneselo y vuelva a traer los acumulados de esa quincena.</div>'
+      + '<div style="margin-top:10px;max-height:300px;overflow:auto"><table style="font-size:12px"><thead><tr>'
+      + '<th>Concepto</th><th style="text-align:right">Filas</th><th style="text-align:right">Valor</th>'
+      + '<th>Asignar a</th></tr></thead><tbody>';
+    d.huerfanos.forEach(function(x, i){
+      h += '<tr><td><b>'+encEsc(x.concepto)+'</b></td>'
+        + '<td style="text-align:right">'+x.filas+'</td>'
+        + '<td style="text-align:right">'+cop(x.valor)+'</td>'
+        + '<td><select id="hu-'+i+'" onchange="descCfgAsignar('+i+')" style="font-size:11.5px;height:32px;padding:4px 6px">'
+        +   '<option value="">— sin asignar —</option>'
+        +   d.terceros.map(function(t){ return '<option value="'+t.id+'">'+encEsc(t.nombre)+'</option>'; }).join('')
+        + '</select></td></tr>';
+    });
+    h += '</tbody></table></div></div>';
+  }
+
+  // ── los terceros ──
+  h += '<div class="card">'
+    + '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:10px">'
+    + '<div class="ct" style="justify-content:flex-start;margin:0"><svg class="ict"><use href="#i-users"/></svg> Terceros</div>'
+    + '<button class="btn bn" style="height:32px" onclick="descCfgTercero(null)">'
+    + '<svg class="icb"><use href="#i-file-plus-2"/></svg> Nuevo tercero</button></div>'
+    + '<div style="overflow:auto"><table><thead><tr><th>Tercero</th><th>Cómo se descuenta</th>'
+    + '<th>Conceptos en nómina</th><th>Contacto</th><th>Estado</th><th></th></tr></thead><tbody>';
+  d.terceros.forEach(function(t){
+    h += '<tr style="'+(t.activo?'':'opacity:.55')+'">'
+      + '<td><strong>'+encEsc(t.nombre)+'</strong>'
+      + (t.clase==='prestamo' ? ' <span style="background:#ede9fe;color:#6d28d9;padding:1px 5px;border-radius:4px;font-size:9.5px;font-weight:700">PRÉSTAMO</span>' : '')
+      + (t.dia_corte ? '<div style="font-size:10.5px;color:var(--g3)">manda la relación hacia el '+t.dia_corte+'</div>' : '')
+      + '</td>'
+      + '<td style="font-size:11.5px">'+encEsc(DESC_REGLA_LARGA[t.regla_cobro]||t.regla_cobro)+'</td>'
+      + '<td>' + (t.conceptos.length
+          ? t.conceptos.map(function(cc2){
+              return '<span style="display:inline-block;background:var(--gf);border:1px solid var(--bd);'
+                + 'border-radius:5px;padding:1px 6px;margin:1px 3px 1px 0;font-size:11px">'
+                + encEsc(cc2.concepto)
+                + ' <a href="#" onclick="descCfgQuitarConcepto(\'' + cc2.id + '\');return false" '
+                + 'style="color:#b91c1c;text-decoration:none;font-weight:700" title="Quitar">×</a></span>'; }).join('')
+          : '<span style="color:#b45309;font-size:11px;font-weight:600">sin conceptos: no va a cruzar con acumulados</span>')
+      + ' <a href="#" onclick="descCfgNuevoConcepto(\'' + t.id + '\',\'' + encEsc(t.nombre) + '\');return false" '
+      + 'style="font-size:11px;white-space:nowrap">+ agregar</a></td>'
+      + '<td style="font-size:11px;color:var(--g2)">'
+      +   (t.contacto ? encEsc(t.contacto)+'<br>' : '')
+      +   (t.telefono ? encEsc(t.telefono)+'<br>' : '')
+      +   (t.correo ? encEsc(t.correo) : '')
+      +   (!t.contacto && !t.telefono && !t.correo ? '—' : '')
+      + '</td>'
+      + '<td>'+(t.activo
+          ? '<span style="color:#15803d;font-weight:600;font-size:11.5px">Activo</span>'
+          : '<span style="color:var(--g3);font-weight:600;font-size:11.5px">Inactivo</span>')+'</td>'
+      + '<td style="white-space:nowrap">'
+      + '<button class="btn bg" style="height:26px;font-size:11px" onclick="descCfgTercero(\'' + t.id + '\')">Editar</button> '
+      + '<button class="btn bg" style="height:26px;font-size:11px" onclick="descCfgActivar(\'' + t.id + '\','+(!t.activo)+')">'
+      +   (t.activo?'Inactivar':'Activar')+'</button></td>'
+      + '</tr>';
+  });
+  c.innerHTML = h + '</tbody></table></div></div>';
+}
+
+function descCfgGuardar(){
+  encPost({accion:'descGuardarConfig', config:{
+    umbral_deuda: String(descPlata((document.getElementById('cfg-umbral')||{}).value||'0')),
+    peso_impar: (document.getElementById('cfg-peso')||{}).value,
+    aviso_jornada_grande: String(descPlata((document.getElementById('cfg-jornada')||{}).value||'25')),
+  }}).then(function(d){
+    if(!d || !d.ok){ alert('No se pudo guardar: ' + ((d&&d.error)||'?')); return; }
+    showSync('✓ Ajustes guardados', 'g');
+    descCfgCargar();
+  });
+}
+
+function descCfgAsignar(i){
+  var sel = document.getElementById('hu-'+i);
+  var tid = sel ? sel.value : '';
+  if(!tid) return;
+  var concepto = DESC_CFG.huerfanos[i].concepto;
+  encPost({accion:'descGuardarConcepto', tercero_id:tid, concepto:concepto}).then(function(d){
+    if(!d || !d.ok){ alert((d&&d.error)||'No se pudo'); if(sel) sel.value=''; return; }
+    showSync('✓ "' + concepto + '" quedó asignado', 'g');
+    descCfgCargar();
+  });
+}
+
+function descCfgNuevoConcepto(tid, nombre){
+  var c = prompt('¿Con qué nombre aparece este descuento en el libro de nómina?\n\n'
+    + 'Tiene que ser igual a como está escrito en acumulados.\n\nTercero: ' + nombre);
+  if(!c || !String(c).trim()) return;
+  encPost({accion:'descGuardarConcepto', tercero_id:tid, concepto:c}).then(function(d){
+    if(!d || !d.ok){ alert((d&&d.error)||'No se pudo'); return; }
+    showSync(d.yaEstaba ? 'Ya lo tenía' : '✓ Concepto agregado', 'g');
+    descCfgCargar();
+  });
+}
+
+function descCfgQuitarConcepto(id){
+  if(!confirm('¿Quitar ese concepto?\n\nLos pagos que ya se registraron no se borran, pero de aquí en '
+    + 'adelante ese concepto dejará de cruzar con este tercero.')) return;
+  encPost({accion:'descQuitarConcepto', id:id}).then(function(d){
+    if(!d || !d.ok){ alert((d&&d.error)||'No se pudo'); return; }
+    showSync('✓ Quitado', 'g');
+    descCfgCargar();
+  });
+}
+
+function descCfgActivar(id, activo){
+  encPost({accion:'descInactivarTercero', id:id, activo:activo}).then(function(d){
+    if(!d || !d.ok){ alert((d&&d.error)||'No se pudo'); return; }
+    showSync(activo ? '✓ Activado' : '✓ Inactivado', 'g');
+    descCfgCargar();
+  });
+}
+
+function descCfgTercero(id){
+  var t = id ? (DESC_CFG.terceros.filter(function(x){ return x.id===id; })[0] || {}) : {};
+  var v = function(k){ return encEsc(t[k] || ''); };
+  var h = '<div style="display:flex;gap:10px;flex-wrap:wrap">'
+    + '<div class="fld" style="margin:0;min-width:230px;flex:1"><label>Nombre *</label>'
+    +   '<input type="text" id="ct-nombre" value="'+v('nombre')+'" placeholder="SEGUROS BOLIVAR"/></div>'
+    + '<div class="fld" style="margin:0;width:150px"><label>Clase</label><select id="ct-clase">'
+    +   '<option value="tercero"'+(t.clase!=='prestamo'?' selected':'')+'>Tercero</option>'
+    +   '<option value="prestamo"'+(t.clase==='prestamo'?' selected':'')+'>Préstamo</option></select></div>'
+    + '</div>'
+    + '<div class="fld" style="margin-top:10px"><label>Cómo se descuenta</label><select id="ct-regla">'
+    +   ['mitad','primera','quincenal'].map(function(r){
+          return '<option value="'+r+'"'+((t.regla_cobro||'primera')===r?' selected':'')+'>'
+            + DESC_REGLA_LARGA[r] + '</option>'; }).join('')
+    + '</select>'
+    + '<div style="font-size:11px;color:var(--g3);margin-top:4px">Esto decide cuánto pide la app en cada '
+    + 'quincena. Si lo cambia, la lista de la quincena cambia de una.</div></div>'
+    + '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">'
+    + '<div class="fld" style="margin:0;width:150px"><label>NIT</label><input type="text" id="ct-nit" value="'+v('nit')+'"/></div>'
+    + '<div class="fld" style="margin:0;width:110px"><label>Día de corte</label>'
+    +   '<input type="text" id="ct-dia" value="'+(t.dia_corte||'')+'" placeholder="5"/></div>'
+    + '<div class="fld" style="margin:0;min-width:180px;flex:1"><label>Contacto</label>'
+    +   '<input type="text" id="ct-contacto" value="'+v('contacto')+'"/></div>'
+    + '</div>'
+    + '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">'
+    + '<div class="fld" style="margin:0;width:170px"><label>Teléfono</label><input type="text" id="ct-tel" value="'+v('telefono')+'"/></div>'
+    + '<div class="fld" style="margin:0;min-width:220px;flex:1"><label>Correo</label>'
+    +   '<input type="text" id="ct-correo" value="'+v('correo')+'" placeholder="para avisarle de los retiros"/></div>'
+    + '</div>'
+    + '<div class="fld" style="margin-top:10px"><label>Dirección</label><input type="text" id="ct-dir" value="'+v('direccion')+'"/></div>'
+    + '<div class="fld" style="margin-top:10px"><label>Nota</label><input type="text" id="ct-nota" value="'+v('nota')+'"/></div>'
+    + '<div style="display:flex;gap:8px;justify-content:space-between;margin-top:16px;'
+    + 'border-top:1px solid var(--bd);padding-top:12px">'
+    + (id ? '<button class="btn bg" style="color:#b91c1c;border-color:#fecaca" onclick="descCfgBorrar(\'' + id + '\')">Borrar</button>' : '<span></span>')
+    + '<div><button class="btn bg" onclick="encCerrarModal()">Cancelar</button> '
+    + '<button class="btn bn" onclick="descCfgGuardarTercero(' + (id ? "'"+id+"'" : 'null') + ')">Guardar</button></div>'
+    + '</div>';
+  encModal(id ? 'Editar tercero' : 'Nuevo tercero', h, 640);
+}
+
+function descCfgGuardarTercero(id){
+  var g = function(k){ return ((document.getElementById('ct-'+k)||{}).value||'').trim(); };
+  if(!g('nombre')){ alert('El tercero necesita un nombre.'); return; }
+  encPost({accion:'descGuardarTercero', id:id, nombre:g('nombre'), clase:g('clase'),
+    regla_cobro:g('regla'), nit:g('nit'), dia_corte:g('dia'), contacto:g('contacto'),
+    telefono:g('tel'), correo:g('correo'), direccion:g('dir'), nota:g('nota')}).then(function(d){
+      if(!d || !d.ok){ alert((d&&d.error)||'No se pudo guardar'); return; }
+      encCerrarModal();
+      showSync('✓ Guardado', 'g');
+      DESC_TER = [];          // para que el selector de arriba se recargue
+      descCfgCargar();
+    });
+}
+
+function descCfgBorrar(id){
+  var t = DESC_CFG.terceros.filter(function(x){ return x.id===id; })[0] || {};
+  encPost({accion:'descBorrarTercero', id:id}).then(function(d){
+    if(d && d.ok){ encCerrarModal(); showSync('✓ Borrado', 'g'); DESC_TER=[]; descCfgCargar(); return; }
+    if(d && d.cod === 'TIENE_MOVIMIENTOS'){
+      if(!confirm('OJO: "' + (t.nombre||'') + '" tiene ' + d.cargos + ' cargos y ' + d.pagos
+        + ' pagos guardados.\n\nBorrarlo se lleva TODO ese historial: lo que se le facturó a cada '
+        + 'persona y lo que cada una pagó. Eso no se puede deshacer.\n\n'
+        + 'Si lo que quiere es dejar de usarlo, mejor INACTÍVELO: así el historial se conserva.\n\n'
+        + '¿Borrar de todas formas?')) return;
+      encPost({accion:'descBorrarTercero', id:id, confirmaBorrar:true}).then(function(r){
+        if(!r || !r.ok){ alert((r&&r.error)||'No se pudo'); return; }
+        encCerrarModal(); showSync('✓ Borrado', 'g'); DESC_TER=[]; descCfgCargar();
+      });
+      return;
+    }
+    alert((d&&d.error)||'No se pudo borrar');
+  });
+}
+
 function descVistaPintar(){ if(DESC_VISTA==='qna') descQnaPintar(); else descPintar(); }
 
 function descTab(cual){
   DESC_VISTA = cual;
-  ['saldos','qna'].forEach(function(t){
+  ['saldos','qna','cfg'].forEach(function(t){
     var b = document.getElementById('desc-tab-'+t);
     if(b) b.className = 'btn ' + (t===cual ? 'bn' : 'bg');
   });
@@ -27005,6 +27669,7 @@ function descTab(cual){
   var barra = document.getElementById('desc-qna-barra');
   if(barra) barra.style.display = (cual==='qna') ? '' : 'none';
   if(cual === 'qna'){ descQnaBarra(); descQnaCargar(); }
+  else if(cual === 'cfg'){ descCfgCargar(); }
   else { descCargarSaldos(); }
 }
 
