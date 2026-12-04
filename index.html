@@ -7586,21 +7586,6 @@ function vigHorasPorDia(r){
   return {hoy: hd + hn1, sig: hn - hn1};
 }
 
-// Suma las horas de vigilancia que caen DENTRO de la quincena, contando cada
-// hora en el dia en que ocurrio. enQna(sem, dia) dice si ese dia es de la
-// quincena que se esta liquidando.
-function vigHorasDeQna(regs, enQna){
-  var h = 0;
-  (regs || []).forEach(function(r){
-    var p = vigHorasPorDia(r);
-    if (p.hoy > 0 && enQna(r.sem, r.dia)) h += p.hoy;
-    if (p.sig > 0){
-      var s = vigDiaSiguiente(r.sem, r.dia);
-      if (s && enQna(s.sem, s.dia)) h += p.sig;
-    }
-  });
-  return Math.round(h * 100) / 100;
-}
 function ilSemDeFecha(iso){
   var p=String(iso).split('-'); // yyyy-mm-dd
   if(p.length<3) return 1;
@@ -8381,7 +8366,7 @@ function renderNomRows(rows){
       return '<span style="display:inline-block;background:var(--gf);border:1px solid var(--bd);border-radius:4px;padding:1px 6px;font-size:10px;margin:1px">S'+parseInt(d.sem)+': '+cs+(d.domSem>0?' &#128308;'+cop(d.domSem):'')+inferTag+'</span>';
     }).join('');
     // Días aux transp
-    var diasStr=r.dAux+'d'+((r.hVigQna||0)>0?' +'+Math.min(15,Math.ceil(r.hVigQna/(NOM_CFG.hat||7.33)))+'v':'');
+    var diasStr=r.dAux+'d'+((r.hVigTotal||0)>0?' +'+Math.min(15,Math.ceil(r.hVigTotal/(NOM_CFG.hat||7.33)))+'v':'');
     // Celdas por semana: salario (S##) y, en grupo aparte, dominical REAL (Dom S##)
     var semCells=qnaSems.map(function(s){
       var v=salPorSem[s]||0;
@@ -8423,18 +8408,19 @@ function renderNomRows(rows){
       vigHTML='<div style="margin-top:8px;padding:8px;background:var(--fs);border-radius:var(--rads);border-left:3px solid var(--f)">'
         +'<div style="font-size:11px;font-weight:700;color:var(--f);margin-bottom:6px">&#128295; Vigilancia NORTE &#x2014; '+Math.round((r.hVigTotal||0)*10)/10+'h total</div>'
         +(function(){
-            // Las horas que se PAGAN aqui son las de los turnos grabados en la
-            // quincena. Las que cuentan para el AUXILIO son las que cayeron en
-            // el calendario de la quincena: un turno de noche del dia anterior
-            // deja 6 horas de madrugada que son de aqui, y el del ultimo dia se
-            // lleva 6 horas a la quincena siguiente.
-            var hq=Math.round((r.hVigQna||0)*10)/10, hp=Math.round((r.hVigTotal||0)*10)/10;
+            // Las horas se liquidan en la quincena del dia en que ocurrieron.
+            // Un turno de noche deja su madrugada (12am-6am) en el dia
+            // siguiente, asi que en los bordes de quincena entran unas horas y
+            // salen otras. Aqui se dice cuales, para que la cuenta se pueda
+            // revisar contra la lista de turnos.
+            var h=Math.round((r.hVigTotal||0)*10)/10;
             var div=NOM_CFG.hat||7.33;
-            var dd=hq>0?Math.min(15,Math.ceil(hq/div)):0;
-            var nota=(hq!==hp)
-              ? ' <span style="color:var(--g3)">(se pagan '+hp+'h; la diferencia son horas de madrugada que caen en otra quincena)</span>'
-              : '';
-            return '<div style="font-size:10.5px;margin-top:4px;color:var(--g3)">Auxilio transporte: <strong>'+hq+'h</strong> en el calendario de la quincena &divide; '+div+' = <strong>'+dd+' d&iacute;as</strong> (m&aacute;x 15) = <strong>'+cop(r.auxVig||0)+'</strong>'+nota+'</div>';
+            var dd=h>0?Math.min(15,Math.ceil(h/div)):0;
+            var mov=[];
+            if(r.horasEntran>0) mov.push('entraron '+Math.round(r.horasEntran*10)/10+'h de la madrugada del turno anterior');
+            if(r.horasFuera>0)  mov.push('salieron '+Math.round(r.horasFuera*10)/10+'h que son de la quincena siguiente');
+            return '<div style="font-size:10.5px;margin-top:4px;color:var(--g3)">Auxilio transporte: <strong>'+h+'h</strong> &divide; '+div+' = <strong>'+dd+' d&iacute;as</strong> (m&aacute;x 15) = <strong>'+cop(r.auxVig||0)+'</strong>'
+              +(mov.length?'<br><span style="color:var(--f)">&#8644; En el corte de quincena '+mov.join(' y ')+'.</span>':'')+'</div>';
           })()
         +r.vigDetHoras.map(function(h){return'<span style="display:inline-block;background:var(--w);border:1px solid var(--bd);border-radius:4px;padding:2px 8px;margin:2px;font-size:10px">'+h.tipo+': <strong>'+h.h+'h</strong> &times; '+cop(h.tar)+' = <strong>'+cop(h.val)+'</strong></span>';}).join('')
         +(r.domVigN>0?'<div style="font-size:11px;margin-top:4px;color:var(--f)">Dom/fest vig: <strong>'+cop(r.domVigN)+'</strong> | Aux alim vig: <strong>'+cop(r.auxAlimVig||0)+'</strong> | Aux transp vig: <strong>'+cop(r.auxVig||0)+'</strong></div>':'')
@@ -8551,11 +8537,16 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
   // Su madrugada (12am-6am) sí cae dentro, y esas horas cuentan para el
   // auxilio de transporte de ESTA quincena, no de la anterior.
   // Ej.: el turno de 24h del domingo 15 deja 6 horas el lunes 16.
+  // Ojo: no basta con mirar fuera de las semanas de la quincena. El turno del
+  // 30 de noviembre está en la semana 49, que SÍ es de la quincena 01 de
+  // diciembre, pero ese día (lunes 30) no lo es. Por eso el filtro va por DÍA,
+  // no por semana: si el día del turno no está en la quincena pero su
+  // madrugada sí, el turno entra por aquí.
   var vigBordeByEmp = {};
   getAllRegs().forEach(function(r){
     if(!r.esVig) return;
     if(filtCo && r.coord !== filtCo) return;
-    if(semIds.includes(r.sem)) return;            // esas ya vienen en allR
+    if(enQnaDia(r.sem, r.dia)) return;            // ese turno ya está en la quincena
     var p = vigHorasPorDia(r);
     if(p.sig <= 0) return;                        // ese turno no pasa de medianoche
     var sig = vigDiaSiguiente(r.sem, r.dia);
@@ -9058,43 +9049,72 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
     // ── AUXILIO TRANSPORTE PROPORCIONAL ── máximo 15 días
     // ── VIGILANCIA NORTE para este empleado ──
     var salVigN=0,domVigN=0,ajDomVigN=0,auxAlimVigN=0,hVigTotal=0;
+    // Horas que el turno dejó para la quincena siguiente, y las que llegaron
+    // del turno anterior. Solo para poder explicarlo en pantalla.
+    var horasFuera=0, horasEntran=0;
     var vigTurnos=vigNorteByEmp[emp.ced]||[];
-    // Horas de vigilancia contadas por el día en que DE VERDAD ocurrieron: es
-    // lo que cuenta para el auxilio de transporte. Recoge la madrugada del
-    // turno que arrancó el día antes de la quincena y deja por fuera la del
-    // último día, que ya pertenece a la quincena siguiente.
-    var hVigQna=vigHorasDeQna(vigTurnos.concat(vigBordeByEmp[emp.ced]||[]), enQnaDia);
-    if(vigTurnos.length){
+    // Turnos que arrancaron el día ANTES de la quincena: su madrugada cae aquí.
+    var vigBorde=vigBordeByEmp[emp.ced]||[];
+    if(vigTurnos.length||vigBorde.length){
       var T=getCFG();
       var DOM_MIN_V=T.dom||105055;
       var LIMITE=T.lim||110;
       var domVigByDia={};
 
       // ── Paso 1: descomponer cada turno en segmentos de hora ──
-      // Cada segmento tiene: {h: cantidad, fest: bool, tipo: 'D'|'N', ts: momento real}
+      // Cada segmento tiene: {h: cantidad, fest: bool, tipo: 'D'|'N', ts: momento
+      // real, qsem/qdia: el día de calendario al que pertenece de verdad}
+      //
+      // Un turno de noche sale a las 6am del día siguiente, asi que se parte en
+      // la medianoche. La liquidación se reparte por ese corte: las horas se
+      // pagan en la quincena del día en que ocurrieron. Si no, las 6 horas de
+      // la madrugada del 1 de diciembre quedarían pagadas y costeadas en
+      // noviembre, y el mes cerraría con plata que no le corresponde.
       var segmentos=[];
-      vigTurnos.forEach(function(t){
+      // deAqui = el turno está grabado DENTRO de la quincena. Los del borde no
+      // lo están: de ellos solo nos interesa su madrugada.
+      vigTurnos.map(function(t){return {t:t,deAqui:true};})
+       .concat(vigBorde.map(function(t){return {t:t,deAqui:false};}))
+       .forEach(function(par){
+        var t=par.t, deAqui=par.deAqui;
         var fechaDia=getFecha(t.sem,t.dia);
         var hd=t.vigHd||0,hn=t.vigHn||0;
         var festDia=esDomFest(fechaDia);
         var fechaSig=new Date(fechaDia.getTime()+24*3600*1000);
         var festSig=esDomFest(fechaSig);
         var base=fechaDia.getTime();
+        var sig=vigDiaSiguiente(t.sem,t.dia);
 
         // 1h nocturna 6pm-7pm → diurna del día registrado
         if(hn>0){hd+=1;hn-=1;}
 
         // Horas diurnas (6am-7pm del día registrado)
-        if(hd>0) segmentos.push({h:hd,fest:festDia,tipo:'D',dia:t.dia,sem:t.sem,ts:base+6*3600000});
+        if(hd>0) segmentos.push({h:hd,fest:festDia,tipo:'D',dia:t.dia,sem:t.sem,deAqui:deAqui,
+                                 qsem:t.sem,qdia:t.dia,ts:base+6*3600000});
         // Horas nocturnas 7pm-12am (del día registrado)
         var hn1=Math.min(5,hn);
-        if(hn1>0) segmentos.push({h:hn1,fest:festDia,tipo:'N',dia:t.dia,sem:t.sem,ts:base+19*3600000});
-        // Horas nocturnas 12am-6am (del día SIGUIENTE)
+        if(hn1>0) segmentos.push({h:hn1,fest:festDia,tipo:'N',dia:t.dia,sem:t.sem,deAqui:deAqui,
+                                  qsem:t.sem,qdia:t.dia,ts:base+19*3600000});
+        // Horas nocturnas 12am-6am: son del día SIGUIENTE, y por eso pueden
+        // caer en otra quincena distinta a la del turno.
         var hn2=hn-hn1;
-        if(hn2>0) segmentos.push({h:hn2,fest:festSig,tipo:'N',dia:'sig_'+t.dia,sem:t.sem,ts:base+24*3600000});
-
-        hVigTotal+=hd+hn;
+        if(hn2>0) segmentos.push({h:hn2,fest:festSig,tipo:'N',dia:'sig_'+t.dia,sem:t.sem,deAqui:deAqui,
+                                  qsem:sig?sig.sem:t.sem,qdia:sig?sig.dia:t.dia,
+                                  ts:base+24*3600000});
       });
+
+      // ── Paso 1a: quedarse solo con lo que de verdad cayó en esta quincena ──
+      // Entran las madrugadas del turno anterior y salen las del último día,
+      // que ya son de la quincena que viene.
+      segmentos=segmentos.filter(function(sg){
+        var dentro=enQnaDia(sg.qsem,sg.qdia);
+        // Solo se cuenta como "salió" lo que era de un turno de esta quincena,
+        // y como "entró" lo que vino de un turno de la quincena anterior.
+        if(!dentro){ if(sg.deAqui) horasFuera+=sg.h; return false; }
+        if(!sg.deAqui) horasEntran+=sg.h;
+        return true;
+      });
+      segmentos.forEach(function(sg){ hVigTotal+=sg.h; });
 
       // ── Paso 1b: ORDENAR CRONOLÓGICAMENTE ──
       // El tope de horas ordinarias debe llenarse en orden de fecha/hora real, no en el
@@ -9152,9 +9172,9 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
 
     // ── AUX TRANSPORTE CONSOLIDADO (máximo $249.095 = AUX_QNA*2) ──
     var auxLabP=Math.round((Math.min(15,dAuxTotal)/15)*AUX_QNA);
-    // El auxilio se mide con las horas que cayeron en el calendario de la
-    // quincena (hVigQna), no con las del día en que quedó grabado el turno.
-    var auxVigDias=hVigQna>0?Math.min(15,Math.ceil(hVigQna/(NOM_CFG.hat||7.33))):0;
+    // hVigTotal ya son las horas que cayeron en el calendario de la quincena:
+    // el salario, el dominical y el auxilio salen todos del mismo número.
+    var auxVigDias=hVigTotal>0?Math.min(15,Math.ceil(hVigTotal/(NOM_CFG.hat||7.33))):0;
     var auxVigP=Math.round((auxVigDias/15)*AUX_QNA);
     // Total aux transporte no puede superar $249.095 (mensual = 2 quincenas)
     var auxTotal=Math.min(auxLabP+auxVigP, AUX_QNA); // máximo $124.547/quincena
@@ -9169,32 +9189,18 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
     var totAjMin=0; // se mantiene la variable por compatibilidad con resto del código
     // Construir detalle horas vigilancia
     var vigDetHoras=[];
-    if(vigTurnos.length){
+    if(vigTurnos.length||vigBorde.length){
       var T2=getCFG();
       var LIMITE2=T2.lim||110;
       var hTotales={dOrd:0,nOrd:0,dFest:0,nFest:0,xDOrd:0,xNOrd:0,xDFest:0,xNFest:0};
       var vigReglaSems=[];   // semanas donde las festivas se pagaron como ordinarias
       var hVal={}, hTar={};  // valor y tarifa aplicada por tipo de hora
       var horasOrd2=0;
-      // Usar mismos segmentos calculados arriba
-      var segmentos2=[];
-      vigTurnos.forEach(function(t){
-        var fechaDia=getFecha(t.sem,t.dia);
-        var hd=t.vigHd||0,hn=t.vigHn||0;
-        var festDia=esDomFest(fechaDia);
-        var fechaSig=new Date(fechaDia.getTime()+24*3600*1000);
-        var festSig=esDomFest(fechaSig);
-        var base2=fechaDia.getTime();
-        if(hn>0){hd+=1;hn-=1;}
-        var hn1=Math.min(5,hn);
-        var hn2=hn-hn1;
-        if(hd>0) segmentos2.push({h:hd,fest:festDia,tipo:'D',sem:t.sem,ts:base2+6*3600000});
-        if(hn1>0) segmentos2.push({h:hn1,fest:festDia,tipo:'N',sem:t.sem,ts:base2+19*3600000});
-        if(hn2>0) segmentos2.push({h:hn2,fest:festSig,tipo:'N',sem:t.sem,ts:base2+24*3600000});
-      });
-      // Mismo orden cronológico que el cálculo del pago
-      segmentos2.sort(function(a,b){ return a.ts-b.ts; });
-      segmentos2.forEach(function(seg){
+      // Se reusan LOS MISMOS segmentos con que se calculó el pago, ya partidos
+      // en la medianoche, ya filtrados por la quincena y ya en orden. Antes
+      // esto volvía a armarlos por su cuenta, y con el corte por calendario el
+      // desglose de horas no habría cuadrado con el total pagado.
+      segmentos.forEach(function(seg){
         var ordEste=Math.min(seg.h, LIMITE2-horasOrd2);
         if(ordEste<0) ordEste=0;
         var extEste=seg.h-ordEste;
@@ -9240,7 +9246,8 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
     rows.push({emp:emp.emp,ced:emp.ced,coord:emp.coord,sede:empSede,det:det,novs:novLista,dAux:dAuxTotal,dAuxVig:auxVigDias,dAuxTot:dAuxTotal+auxVigDias,
       sal:salQ,dom:domQ,ajDom:ajDomQ,ajMin:ajMin,
       vigN:salVigN,domVigN:domVigN,ajDomVigN:ajDomVigN,
-      vigDetHoras:vigDetHoras,hVigTotal:hVigTotal,hVigQna:hVigQna,
+      vigDetHoras:vigDetHoras,hVigTotal:hVigTotal,
+      horasFuera:horasFuera,horasEntran:horasEntran,
       alim:alimQ,auxAlimVig:auxAlimVigN,
       auxLab:auxLabP,auxVig:auxVigP,auxTotal:auxTotal,tot:tot});
   });
