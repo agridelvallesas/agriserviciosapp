@@ -2121,7 +2121,8 @@ tfoot td{background:var(--gf);font-weight:700}
           <button class="btn bg" onclick="expNomina()" style="height:34px;margin-top:16px"><svg class="icb"><use href="#i-download"/></svg> Excel</button>
           <button class="btn bg" onclick="window.print()" style="height:34px;margin-top:16px"><svg class="icb"><use href="#i-printer"/></svg> </button>
         </div>
-        <div class="alrt ag" style="margin-top:12px"><span style="font-size:15px">ℹ️</span><span>Auxilio transporte: <strong>$249.095/mes</strong> → <strong>$124.547/quincena</strong>. Días que cuentan: labores + novedades MB, 5, 8, 14, 24.</span></div>
+        <div class="alrt ag" style="margin-top:12px"><span style="font-size:15px">ℹ️</span><span id="nom-reglas">Días que cuentan: labores + novedades MB, 5, 8, 14, 24.</span></div>
+        <div id="nom-aviso-fest" class="alrt" style="margin-top:8px;display:none;background:#fef3c7;border-left:3px solid #f59e0b"><span style="font-size:15px">⚠️</span><span id="nom-aviso-fest-txt"></span></div>
       </div>
       <div id="nom-res" style="display:none">
         <div class="sg" style="grid-template-columns:repeat(5,1fr)">
@@ -2488,7 +2489,7 @@ tfoot td{background:var(--gf);font-weight:700}
             <div class="fld" style="margin:0"><label>Valor factura</label><input type="number" id="fac-val" placeholder="0" oninput="calcFacTotales()"/></div>
             <div class="fld" style="margin:0"><label>Retención (4% auto)</label><input type="number" id="fac-ret" placeholder="0" readonly style="background:var(--gf)"/></div>
             <div class="fld" style="margin:0"><label>Valor a pagar</label><input type="number" id="fac-vpag" placeholder="0" readonly style="background:var(--gf);font-weight:600;color:var(--v)"/></div>
-            <div class="fld" style="margin:0"><label>Semana(s)</label><input type="text" id="fac-sems" placeholder="16, 17 o 16-18"/></div>
+            <div class="fld" style="margin:0"><label>Semana(s) <span class="anio-activo" style="font-weight:400;color:var(--g3)"></span></label><input type="text" id="fac-sems" placeholder="16, 17 o 16-18"/></div>
             <div class="fld" style="margin:0"><label>Contrato</label>
               <select id="fac-contrato">
                 <option value="">— Seleccionar —</option>
@@ -2696,7 +2697,7 @@ tfoot td{background:var(--gf);font-weight:700}
               <div class="fld" style="flex:2;min-width:180px"><label>Coordinador</label>
                 <select id="det-coord"><option value="">— Elige administrador primero —</option></select>
               </div>
-              <div class="fld" style="min-width:110px"><label>Semana</label>
+              <div class="fld" style="min-width:110px"><label>Semana <span class="anio-activo" style="font-weight:400;color:var(--g3)"></span></label>
                 <input type="text" id="det-sem" placeholder="Ej: 16"/>
               </div>
               <div class="fld" style="min-width:140px"><label>Valor en el detallado</label>
@@ -3031,7 +3032,7 @@ tfoot td{background:var(--gf);font-weight:700}
               <div class="fld" style="flex:2;min-width:180px"><label>Administrador</label>
                 <input type="text" id="hist-admin" readonly style="background:var(--gf)"/>
               </div>
-              <div class="fld" style="min-width:90px"><label>Semana</label>
+              <div class="fld" style="min-width:90px"><label>Semana <span class="anio-activo" style="font-weight:400;color:var(--g3)"></span></label>
                 <input type="number" id="hist-sem" min="1" max="52" placeholder="Ej: 14"/>
               </div>
               <div class="fld" style="min-width:140px"><label>Valor cobro</label>
@@ -3886,11 +3887,10 @@ function anioDeFecha(fecha){
   return anios[0];
 }
 // Año sobre el que están trabajando las pantallas. Arranca en el de hoy.
-var ANIO_ACTIVO = (function(){
-  var ts=new Date().getTime(), a=[2026,2027];
-  for(var i=a.length-1;i>=0;i--){ if(ts>=CAL_ANIOS[a[i]].ancla) return a[i]; }
-  return 2026;
-})();
+// Sale del calendario, no de una lista escrita a mano: antes decía
+// [2026, 2027] y el 28 de diciembre de 2027 se habría quedado sin saber en
+// qué año estaba. Es la misma cuenta que hace anioDeFecha.
+var ANIO_ACTIVO = anioDeFecha(new Date());
 
 // ── DE QUÉ AÑO ES CADA SEMANA DE UNA QUINCENA ─────────────────────────────
 // El calendario de semanas no arranca el 1 de enero: la semana 01 de 2027
@@ -3921,6 +3921,15 @@ function semanaAnterior(sem, anio){
   if(n>1) return {sem:String(n-1).padStart(2,'0'), anio:a};
   if(!CAL_ANIOS[a-1]) return null;                 // no hay año anterior cargado
   return {sem:String(semanasDeAnio(a-1)).padStart(2,'0'), anio:a-1};
+}
+// La semana SIGUIENTE, cruzando el año hacia adelante: después de la última
+// de 2026 viene la 01 de 2027, no una "semana 53".
+function semanaSiguienteDe(sem, anio){
+  var nn=parseInt(sem,10), a=parseInt(anio,10)||ANIO_ACTIVO;
+  if(!nn) return null;
+  if(nn < semanasDeAnio(a)) return {sem:String(nn+1).padStart(2,'0'), anio:a};
+  if(!CAL_ANIOS[a+1]) return null;
+  return {sem:'01', anio:a+1};
 }
 function qnaSemanas(qna){
   if(!qna || !qna.sems) return [];
@@ -3974,14 +3983,29 @@ function isoLocal(fecha){
         +'-'+String(fecha.getDate()).padStart(2,'0');
 }
 // ¿Esa fecha es festivo? Busca en el año que corresponda, no en una lista fija.
+//
+// Si el año no está cargado NO se puede responder bien, y responder "no es
+// festivo" en silencio significa pagar todos los festivos de ese año como días
+// ordinarios sin que nadie se entere. Por eso el año que falte queda anotado,
+// y las pantallas que liquidan plata avisan antes de calcular.
+var FESTIVOS_FALTAN = {};
 function esFestivo(fecha){
   if(!fecha||isNaN(fecha.getTime())) return false;
-  var lista=FESTIVOS[fecha.getFullYear()];
-  if(!lista) return false;          // año sin festivos cargados
+  var y=fecha.getFullYear();
+  var lista=FESTIVOS[y];
+  if(!lista){ FESTIVOS_FALTAN[y]=true; return false; }
   return lista.indexOf(isoLocal(fecha))>=0;
 }
 // Años que tienen festivos cargados, para avisar cuando falte alguno
 function aniosConFestivos(){ return Object.keys(FESTIVOS).map(Number).sort(); }
+// Años que alguna pantalla pidió y no estaban cargados.
+function festivosFaltantes(){ return Object.keys(FESTIVOS_FALTAN).map(Number).sort(); }
+// ¿Están cargados los festivos de todos estos años?
+function festivosFaltantesDe(anios){
+  var out={};
+  (anios||[]).forEach(function(a){ var n=parseInt(a,10); if(n && !FESTIVOS[n]) out[n]=true; });
+  return Object.keys(out).map(Number).sort();
+}
 
 function esDomFest(fecha){
   if(!fecha||isNaN(fecha.getTime())) return false;
@@ -5039,8 +5063,30 @@ function poblarSelsSems(){
   // Coords en motobomba
   var mbc=document.getElementById('mb-co'); if(mbc){var mbCoords=COORDS&&COORDS.length?COORDS:Object.keys(USUARIOS.c).map(function(c){return{coord:c};});mbCoords.forEach(function(c){var o=document.createElement('option');o.value=c.coord;o.textContent=c.coord;mbc.appendChild(o);});}
   // Quincenas
+  // Las notas también se GUARDAN con un año, así que el selector lo lleva
+  // adentro: el año en curso y la cola del anterior, para notas tardías.
   var notasem=document.getElementById('nota-sem');
-  if(notasem){for(var _ns=1;_ns<=52;_ns++){var _o=document.createElement('option');_o.value=String(_ns).padStart(2,'0');_o.textContent='Sem '+_ns+' ('+getRangoSem(String(_ns).padStart(2,'0'))+')';notasem.appendChild(_o);}notasem.value=getSemActual();}
+  if(notasem){
+    notasem.innerHTML='';
+    var bqN=[];
+    if(CAL_ANIOS[ANIO_ACTIVO-1]){
+      var nAnt=semanasDeAnio(ANIO_ACTIVO-1);
+      bqN.push({anio:ANIO_ACTIVO-1, desde:Math.max(1,nAnt-7), hasta:nAnt});
+    }
+    bqN.push({anio:ANIO_ACTIVO, desde:1, hasta:semanasDeAnio(ANIO_ACTIVO)});
+    var variosN=bqN.length>1;
+    bqN.forEach(function(b){
+      for(var _ns=b.desde;_ns<=b.hasta;_ns++){
+        var _v=String(_ns).padStart(2,'0');
+        var _o=document.createElement('option');
+        _o.value=semVal(b.anio,_v);
+        try{ _o.textContent='Sem '+_ns+(variosN?(' · '+b.anio):'')+' ('+getRangoSem(_v, b.anio)+')'; }
+        catch(e){ _o.textContent='Sem '+_ns+(variosN?(' · '+b.anio):''); }
+        notasem.appendChild(_o);
+      }
+    });
+    notasem.value=semVal(ANIO_ACTIVO, getSemActual());
+  }
   var icoq=document.getElementById('ico-q');
   if(icoq){QNAS.forEach(function(q){
     var o=document.createElement('option');
@@ -5065,9 +5111,31 @@ function poblarSelsSems(){
   // Modal tarifas
   var ml=document.getElementById('me-lab');
   if(ml){ml.innerHTML='';TAR.forEach(function(t){var o=document.createElement('option');o.value=t.id;o.textContent=t.d+' · '+t.u;o.dataset.p=t.p;o.dataset.c=t.c;ml.appendChild(o);});}
-  // Modal semanas
+  // Modal semanas. Llevan el AÑO adentro: con este modal se EDITAN registros,
+  // y al guardar el servidor le reescribe el año al registro. Sin el año, en
+  // enero un registro de 2026 se habría pasado a 2027 y habría desaparecido
+  // de esa nómina. Se muestran el año en curso y la cola del anterior.
   var ms=document.getElementById('me-sem');
-  if(ms){for(var i=1;i<=52;i++){var v=String(i).padStart(2,'0');var o=document.createElement('option');o.value=v;o.textContent='Sem '+v;ms.appendChild(o);}}
+  if(ms){
+    ms.innerHTML='';
+    var bloquesME=[];
+    var prevME=ANIO_ACTIVO-1;
+    if(CAL_ANIOS[prevME]){
+      var nP=semanasDeAnio(prevME);
+      bloquesME.push({anio:prevME, desde:Math.max(1,nP-7), hasta:nP});
+    }
+    bloquesME.push({anio:ANIO_ACTIVO, desde:1, hasta:semanasDeAnio(ANIO_ACTIVO)});
+    var variosME=bloquesME.length>1;
+    bloquesME.forEach(function(b){
+      for(var i=b.desde;i<=b.hasta;i++){
+        var v=String(i).padStart(2,'0');
+        var o=document.createElement('option');
+        o.value=semVal(b.anio, v);
+        o.textContent='Sem '+v+(variosME?(' · '+b.anio):'');
+        ms.appendChild(o);
+      }
+    });
+  }
 }
 
 // ══════════════════════════════════════════
@@ -5418,7 +5486,18 @@ function initReg(){
 // Un solo control para todo el sistema, como el calendario de SIEM.
 // Solo se muestra cuando hay más de un año con datos: hasta el 27 de
 // diciembre nadie lo va a ver, porque solo existe 2026.
+// Los campos de semana que son de texto libre no pueden llevar el año adentro,
+// asi que se dice al lado: "Semana (de 2026)". Asi nadie escribe una semana
+// creyendo que es de otro año, sobre todo en enero.
+function pintarAnioEnCampos(){
+  var txt='(de '+ANIO_ACTIVO+')';
+  Array.prototype.forEach.call(document.querySelectorAll('.anio-activo'), function(el){
+    el.textContent=txt;
+  });
+}
+
 function pintarSelectorAnio(){
+  pintarAnioEnCampos();      // va antes: hay que pintarlo aunque el selector esté oculto
   var wrap=document.getElementById('anio-wrap');
   var sel=document.getElementById('anio-sel');
   if(!wrap||!sel) return;
@@ -6009,7 +6088,7 @@ async function agregarAlLote(){
     for(var j=0;j<regs.length;j++){
       var rNew=regs[j];
       if(rNew.tipo!=='labor') continue;
-      var puedeContinuar=await checkAndConfirmDup(rNew.ced, rNew.sem, rNew.dia, rNew.labId, rNew);
+      var puedeContinuar=await checkAndConfirmDup(rNew.ced, rNew.sem, rNew.dia, rNew.labId, rNew, rNew.anio);
       if(!puedeContinuar){
         msgR('↩ Operación cancelada por duplicado','r');
         return; // cancela todo el agregado
@@ -6980,15 +7059,28 @@ function permisosInit(){
   var selS=document.getElementById('pm-sem');
   if(selS && !selS.options.length){
     var act=getSemActualNum();
-    for(var i=1;i<=52;i++){
+    // Las opciones llevan el AÑO: un permiso para la semana 52 de un año no
+    // debe abrir tambien la 52 del siguiente. Se muestra el año en curso y la
+    // cola del anterior, que es justo la que se pide tarde en enero.
+    var bqP=[];
+    if(CAL_ANIOS[ANIO_ACTIVO-1]){
+      var nAp=semanasDeAnio(ANIO_ACTIVO-1);
+      bqP.push({anio:ANIO_ACTIVO-1, desde:Math.max(1,nAp-7), hasta:nAp});
+    }
+    bqP.push({anio:ANIO_ACTIVO, desde:1, hasta:semanasDeAnio(ANIO_ACTIVO)});
+    var variosP=bqP.length>1;
+    bqP.forEach(function(b){
+    for(var i=b.desde;i<=b.hasta;i++){
       var v=String(i).padStart(2,'0');
       var o=document.createElement('option');
-      o.value=v;
-      var cerrada=Date.now()>getPlazoSem(v, ANIO_ACTIVO).getTime();
-      o.textContent='Sem '+v+' ('+getRangoSem(v, ANIO_ACTIVO)+')'+(cerrada?' 🔒':'');
+      o.value=semVal(b.anio, v);
+      var cerrada=Date.now()>getPlazoSem(v, b.anio).getTime();
+      o.textContent='Sem '+v+(variosP?(' · '+b.anio):'')+' ('+getRangoSem(v, b.anio)+')'+(cerrada?' 🔒':'');
       selS.appendChild(o);
     }
-    selS.value=String(Math.max(1,act-1)).padStart(2,'0');
+    });
+    // Por defecto, la ultima semana vencida del año en curso
+    selS.value=semVal(ANIO_ACTIVO, String(Math.max(1,act-1)).padStart(2,'0'));
   }
   // Vence por defecto: +48 horas
   var inV=document.getElementById('pm-vence');
@@ -7035,7 +7127,8 @@ function permisosRender(){
 function permisosOtorgar(){
   var selCoord=document.getElementById('pm-coord');
   var seleccionados=Array.prototype.slice.call(selCoord.selectedOptions).map(function(o){return o.value;}).filter(Boolean);
-  var sem=document.getElementById('pm-sem').value;
+  var _pmS=semSel('pm-sem');
+  var sem=_pmS.sem;
   var vence=document.getElementById('pm-vence').value;
   var obs=document.getElementById('pm-obs').value||'';
   if(!seleccionados.length){alert('Selecciona al menos un coordinador (o TODOS)');return;}
@@ -7044,8 +7137,8 @@ function permisosOtorgar(){
   var venceStr=vence.replace('T',' ').slice(0,16);
   var esTodos=seleccionados.indexOf('__TODOS__')>=0;
   var payload=esTodos
-    ? {accion:'guardarPermisoSubida', coordinador:'TODOS', semana:sem, vence:venceStr, usuario:S.u, obs:obs}
-    : {accion:'guardarPermisoSubida', coordinadores:seleccionados, semana:sem, vence:venceStr, usuario:S.u, obs:obs};
+    ? {accion:'guardarPermisoSubida', coordinador:'TODOS', semana:sem, anio:_pmS.anio, vence:venceStr, usuario:S.u, obs:obs}
+    : {accion:'guardarPermisoSubida', coordinadores:seleccionados, semana:sem, anio:_pmS.anio, vence:venceStr, usuario:S.u, obs:obs};
   fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify(payload)})
     .then(function(r){return r.json();}).then(function(d){
     if(d&&d.ok){
@@ -8164,6 +8257,35 @@ function cfgSyncVig(){
     if(el) el.value=NOM_CFG[k];
   });
   if(typeof vigPintarReglas==='function') vigPintarReglas();
+  if(typeof nomPintarReglas==='function') nomPintarReglas();
+}
+
+// El renglón de reglas de la nómina. Antes tenía $249.095 y $124.547 escritos
+// a mano, así que no se movía al cambiarlos en Configuración.
+function nomPintarReglas(){
+  var el=document.getElementById('nom-reglas');
+  if(!el) return;
+  var mes=(typeof NOM_CFG!=='undefined'&&NOM_CFG.at)||249095;
+  el.innerHTML='Auxilio transporte: <strong>'+cop(mes)+'/mes</strong> &rarr; <strong>'
+    +cop(Math.round(mes/2))+'/quincena</strong>. D&iacute;as que cuentan: labores + novedades MB, 5, 8, 14, 24.';
+}
+
+// Avisa, ANTES de liquidar, si falta el calendario de festivos de alguno de
+// los años de la quincena: sin él todos los festivos de ese año se pagarían
+// como días ordinarios y nadie se daría cuenta.
+function nomAvisarFestivos(qSems){
+  var caja=document.getElementById('nom-aviso-fest');
+  var txt=document.getElementById('nom-aviso-fest-txt');
+  if(!caja||!txt) return true;
+  var anios={};
+  (qSems||[]).forEach(function(q){ anios[q.anio]=true; });
+  var faltan=festivosFaltantesDe(Object.keys(anios));
+  if(!faltan.length){ caja.style.display='none'; return true; }
+  txt.innerHTML='<strong>No están cargados los festivos de '+faltan.join(' ni ')+'.</strong> '
+    +'Si se liquida así, todos los festivos de ese año se pagan como días ordinarios. '
+    +'Hay que agregarlos en el código (la lista FESTIVOS) antes de usar esta nómina.';
+  caja.style.display='flex';
+  return false;
 }
 
 function getCFG(){return NOM_CFG;}
@@ -8548,6 +8670,7 @@ function calcNom(){
   // 52 de 2026 y la 01 de 2027, y pedirlas todas con el mismo año trae los
   // registros equivocados o ninguno.
   var qSems=qnaSemanas(qna);
+  nomAvisarFestivos(qSems);   // si falta el calendario de festivos, se ve arriba
   var btn=document.getElementById('nom-btn');
   var tb=document.getElementById('nom-tb');
 
@@ -9564,7 +9687,7 @@ function histGuardarEdit(id){
   var val=parseFloat(document.getElementById('he-val').value)||0;
   if(!coord||!sem){alert('Coordinador y semana son requeridos');return;}
   fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({
-    accion:'editarCobroHist', id:id, coordinador:coord, administrador:admin, semana:sem, valor:val
+    accion:'editarCobroHist', id:id, coordinador:coord, administrador:admin, semana:sem, anio:ANIO_ACTIVO, valor:val
   })}).then(function(r){return r.json();}).then(function(d){
     if(d&&d.ok){
       var c=COBROS_HIST_CACHE.find(function(x){return String(x.id)===String(id);});
@@ -9597,7 +9720,7 @@ function addCobrosHist(){
   var sem=document.getElementById('hist-sem').value.trim();
   var val=parseFloat(document.getElementById('hist-val').value)||0;
   if(!coord||!sem||!val){alert('Completa coordinador, semana y valor');return;}
-  HIST_NUEVOS.push({coord:coord,admin:admin,sem:sem,val:val});
+  HIST_NUEVOS.push({coord:coord,admin:admin,sem:sem,anio:ANIO_ACTIVO,val:val});
   document.getElementById('hist-coord').value='';
   document.getElementById('hist-admin').value='';
   document.getElementById('hist-sem').value='';
@@ -9834,7 +9957,7 @@ function guardarFactura(){
   var fac={
     id:editId||'FAC'+Date.now(),
     ffac:ffac, fven:fven, nfac:nfac, nacta:nacta, pedido:pedido,
-    val:val, ret:ret, vpag:vpag, sems:sems,
+    val:val, ret:ret, vpag:vpag, sems:sems, anio:ANIO_ACTIVO,
     contrato:contrato, resp:resp, nota:nota,
     estado:document.getElementById('fac-estado').value||'PENDIENTE',
     fpago:document.getElementById('fac-fpago')&&document.getElementById('fac-fpago').value||''
@@ -11151,7 +11274,9 @@ function addDetallado(){
     if(!confirm('⚠️ El total ingresado ('+cop(yaIngresado+val)+') supera el total de las facturas ('+cop(totalFacs)+'). ¿Continuar?')) return;
   }
 
-  DET_FILAS.push({coord:coord,admin:admin,sem:sem,val:val});
+  // El año sale del selector de año de arriba: estas pantallas trabajan sobre
+  // un año a la vez, y sin el la semana 01 de 2027 se mezcla con la de 2026.
+  DET_FILAS.push({coord:coord,admin:admin,sem:sem,anio:ANIO_ACTIVO,val:val});
   document.getElementById('det-val').value='';
   document.getElementById('det-sem').value='';
   document.getElementById('det-coord').value='';
@@ -11637,7 +11762,8 @@ function carSal(){
   if(tb) tb.innerHTML='<tr><td colspan="10" style="text-align:center;padding:20px;color:var(--g3)">⏳ Calculando saldos...</td></tr>';
   fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},
     body:JSON.stringify({accion:'getConsolidadoTodos',
-      desde:(semDesdeNum>0?semDesdeNum:null), hasta:(semHastaNum<9000?semHastaNum:null)})})
+      desde:(semDesdeNum>0?semDesdeNum:null), hasta:(semHastaNum<9000?semHastaNum:null),
+      anio:ANIO_ACTIVO})})
   .then(function(r){return r.json();}).then(function(d){
     SAL_SRV=(d&&d.ok&&d.data)?{desde:semDesdeNum, hasta:semHastaNum, data:d.data}:null;
     carSalRender(semDesde,semHasta,semDesdeNum,semHastaNum);
@@ -12113,7 +12239,7 @@ function abrirME(id){
   S.editId=id;
   document.getElementById('me-emp').value=r.emp+' · '+r.ced;
   document.getElementById('me-dia').value=r.dia;
-  document.getElementById('me-sem').value=r.sem;
+  document.getElementById('me-sem').value=semVal(r.anio||ANIO_ACTIVO, String(r.sem).padStart(2,'0'));
   document.getElementById('me-lab').value=r.labId;
   document.getElementById('me-cant').value=r.cant;
   document.getElementById('me-pago').value=cop(r.pago);
@@ -12379,16 +12505,17 @@ function saveME(){
   var otFinal  = esNov ? '' : meTxt('me-obstarea', srcCache[idx].obsTarea);
   var alimFinal= meNum('me-alim', srcCache[idx].alim);
 
+  var _meS=semSel('me-sem');            // {anio, sem} de la opción escogida
   var nuevo = esNov ? {
     tipo:'novedad',
     dia:  document.getElementById('me-dia').value,
-    sem:  document.getElementById('me-sem').value,
+    sem:  _meS.sem,
     labId:'', lab:'', u:'', cant:0, pago:0, cobro:0,
     esVig:false, vigHd:0, vigHn:0, cobroVig:0
   } : {
     tipo:'labor',
     dia:  document.getElementById('me-dia').value,
-    sem:  document.getElementById('me-sem').value,
+    sem:  _meS.sem,
     labId:o.value, lab:(c.tar.d||o.text.split(' · ')[0]),
     u:    c.u||o.dataset.u, cant:c.cant,
     pago: c.pago, cobro:c.cobro,
@@ -12409,7 +12536,7 @@ function saveME(){
 
   fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({accion:'editarReg',
     id:srcCache[idx].id, coord:srcCache[idx].coord,
-    adm:srcCache[idx].adm, sem:nuevo.sem, ced:srcCache[idx].ced,
+    adm:srcCache[idx].adm, sem:nuevo.sem, anio:_meS.anio, ced:srcCache[idx].ced,
     emp:srcCache[idx].emp, dia:nuevo.dia, tipo:ME_TIPO,
     labId:nuevo.labId, lab:nuevo.lab, u:nuevo.u,
     cant:nuevo.cant, pago:nuevo.pago, cobro:nuevo.cobro,
@@ -12435,11 +12562,17 @@ function saveME(){
     // observaciones y el auxilio se quedaban con lo viejo en la lista
     // hasta recargar la página.
     nuevo.nov=novFinal; nuevo.obs=obs; nuevo.obsTarea=otFinal; nuevo.alim=alimFinal;
+    nuevo.anio=_meS.anio;   // si le cambiaron la semana, también le cambió el año
     [REGS, (typeof TD_REGS_CACHE!=='undefined'?TD_REGS_CACHE:[]), (typeof MR_CACHE!=='undefined'?MR_CACHE:[])].forEach(function(arr){
       if(!Array.isArray(arr)) return;
       arr.forEach(function(x){ if(x && x.id===idReg) Object.assign(x, nuevo); });
     });
-    if(typeof clearSemanaCache==='function'&&srcCache[idx].sem) clearSemanaCache(srcCache[idx].sem, srcCache[idx].anio);
+    if(typeof clearSemanaCache==='function'){
+      // Se limpia el caché de la semana VIEJA y el de la nueva: si le cambiaron
+      // la semana, el registro sale de una y entra en la otra.
+      if(srcCache[idx].sem) clearSemanaCache(srcCache[idx].sem, srcCache[idx].anio);
+      if(nuevo.sem) clearSemanaCache(nuevo.sem, nuevo.anio);
+    }
     closeME(); carTodos();
     // Mostrar lo que REALMENTE quedó guardado en la base (verificación del servidor)
     var g=data.guardado;
@@ -13514,7 +13647,8 @@ function swNom(s,btn){
 var NOTAS_CACHE=[];
 
 function guardarNota(){
-  var sem=document.getElementById('nota-sem')&&document.getElementById('nota-sem').value||'';
+  var _ntS=semSel('nota-sem');
+  var sem=_ntS.sem;
   var txt=(document.getElementById('nota-txt')&&document.getElementById('nota-txt').value||'').trim();
   var msg=document.getElementById('nota-msg');
   if(!sem){showNMsg('⚠ Selecciona una semana','r');return;}
@@ -13528,7 +13662,7 @@ function guardarNota(){
     nov:'',alim:0,obsTarea:txt,esVig:false,vigHd:0,vigHn:0,domFest:false
   };
 
-  fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({accion:'guardar',registros:[Object.assign({},nota,{anio:nota.anio||ANIO_ACTIVO})]})})
+  fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({accion:'guardar',registros:[Object.assign({},nota,{anio:nota.anio||_ntS.anio})]})})
   .then(function(r){return r.json();})
   .then(function(data){
     if(!data.ok) throw new Error(data.error||'Error');
@@ -14425,9 +14559,19 @@ function initRcCoord(){
     COORDS.forEach(function(c){var o=document.createElement('option');o.value=c.coord;o.textContent=c.coord+(c.sede?' ('+c.sede+')':'');sel.appendChild(o);});
   }
   // Poblar semanas
+  // Las opciones llevan el AÑO adentro. Con esta pantalla se CREAN registros,
+  // y en el cruce de diciembre la semana 01 es de 2027 aunque la quincena se
+  // llame "de 2026": sin el año el registro se guardaba con el año equivocado.
   var ssel=document.getElementById('rc-sem');
   if(ssel&&ssel.children.length===0){
-    QNAS.forEach(function(q){q.sems.forEach(function(s){var o=document.createElement('option');o.value=s.s;o.textContent='Sem '+parseInt(s.s)+' — '+q.n;ssel.appendChild(o);});});
+    QNAS.forEach(function(q){
+      qnaSemanas(q).forEach(function(x){
+        var o=document.createElement('option');
+        o.value=semVal(x.anio, x.sem);
+        o.textContent='Sem '+parseInt(x.sem)+' · '+x.anio+' — '+q.n;
+        ssel.appendChild(o);
+      });
+    });
   }
   // Autocomplete empleado
   acEmpInit('rc-emp-q','rc-emp-drop',function(ced,nom){
@@ -14545,7 +14689,8 @@ function rcMsg(t,tipo){
 async function rcGuardar(){
   var coord=document.getElementById('rc-coord').value;
   var adm=document.getElementById('rc-adm').value;
-  var sem=document.getElementById('rc-sem').value;
+  var _rcS=semSel('rc-sem');
+  var sem=_rcS.sem, anioSem=_rcS.anio;   // el año sale de la opción escogida
   var dia=document.getElementById('rc-dia').value;
   var ced=document.getElementById('rc-ced').value;
   var nom=document.getElementById('rc-emp-nom').value;
@@ -14569,7 +14714,7 @@ async function rcGuardar(){
     rcMsg('⏳ Guardando novedad...','n');
     try{
       var rN=await fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},
-        body:JSON.stringify({accion:'guardar',registros:[Object.assign({},regNov,{anio:regNov.anio||ANIO_ACTIVO})]})});
+        body:JSON.stringify({accion:'guardar',registros:[Object.assign({},regNov,{anio:regNov.anio||anioSem})]})});
       var dN=await rN.json();
       if(dN&&dN.ok){
         rcMsg('✓ Novedad registrada: '+getNov(novCod)+' · '+nom,'v');
@@ -14620,7 +14765,7 @@ async function rcGuardar(){
   // ── VALIDACIÓN DE DUPLICADOS ──
   var regNuevo={ced:ced, emp:nom, sem:sem, dia:dia, tipo:'labor',
     labId:labId, lab:labNom, u:u, cant:cant, pago:pago, cobro:cobro};
-  var puedeContinuar=await checkAndConfirmDup(ced, sem, dia, labId, regNuevo);
+  var puedeContinuar=await checkAndConfirmDup(ced, sem, dia, labId, regNuevo, anioSem);
   if(!puedeContinuar){
     msg.style.display='block';msg.style.background='var(--vs)';msg.style.color='var(--g2)';
     msg.textContent='↩ Operación cancelada por duplicado';
@@ -14633,10 +14778,10 @@ async function rcGuardar(){
 
   fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({
     accion:'guardar',
-    coord:coord, adm:adm, sem:sem, anio:ANIO_ACTIVO,
+    coord:coord, adm:adm, sem:sem, anio:anioSem,
     registros:[{
       id:'r'+Date.now(),
-      coord:coord, adm:adm, sem:sem, anio:ANIO_ACTIVO,
+      coord:coord, adm:adm, sem:sem, anio:anioSem,
       ced:ced, emp:nom, dia:dia, tipo:'labor',
       labId:labId, lab:labNom, u:u, cant:cant,
       pago:pago, cobro:esVigFinal?0:cobro, alim:alim,
@@ -15052,7 +15197,7 @@ function consCargar(){
   // módulo de coordinadores. Antes se traían todos los registros al navegador
   // y se sumaban aquí, lo que hacía que faltaran valores.
   fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},
-    body:JSON.stringify({accion:'getConsolidadoTodos', desde:s1, hasta:s2})})
+    body:JSON.stringify({accion:'getConsolidadoTodos', desde:s1, hasta:s2, anio:ANIO_ACTIVO})})
   .then(function(r){return r.json();}).then(function(d){
     if(d&&d.ok&&d.data){
       CONS_DATA=d.data;
@@ -15363,7 +15508,7 @@ function cvfInit(){
   var cont=document.getElementById('cvf-cards'); if(cont) cont.innerHTML='<div style="text-align:center;padding:30px;color:var(--g3)">⏳ Cargando tu consolidado...</div>';
   var coord=(typeof S!=='undefined'&&S.u)?S.u:'';
   if(!coord){ if(cont) cont.innerHTML='<div style="padding:20px;text-align:center;color:var(--r)">No se pudo identificar el coordinador</div>'; return; }
-  fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({accion:'getConsolidadoCoord',coord:coord})})
+  fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({accion:'getConsolidadoCoord',coord:coord,anio:ANIO_ACTIVO})})
   .then(function(r){return r.json();}).then(function(d){
     if(!d||!d.ok){ if(cont) cont.innerHTML='<div style="padding:20px;text-align:center;color:var(--r)">Error: '+((d&&d.error)||'?')+'</div>'; return; }
     CVF_DATA=d.data;
@@ -15375,13 +15520,23 @@ function cvfInit(){
 function cvfRender(){
   var cont=document.getElementById('cvf-cards'); if(!cont) return;
   if(!CVF_DATA){ cont.innerHTML='<div style="text-align:center;padding:30px;color:var(--g3)">Sin datos</div>'; return; }
+  // La semana 0 es el saldo con que se ABRE el año. Si no esta cargada, el
+  // cuadre arranca en cero y el saldo sale mal: se avisa en vez de callar.
+  // Que el saldo sea cero es legitimo; que falte la fila, no.
+  var avisoIni='';
+  if(CVF_DATA.haySaldoInicial===false){
+    avisoIni='<div class="alrt" style="margin-bottom:10px;background:#fef3c7;border-left:3px solid #f59e0b">'
+      +'<span style="font-size:15px">&#9888;</span><span>No hay <strong>saldo inicial</strong> cargado para '
+      +(CVF_DATA.anio||ANIO_ACTIVO)+'. El cuadre arranca en cero, as&iacute; que el saldo puede salir corrido. '
+      +'Al cerrar cada a&ntilde;o hay que cargar la semana 0 del siguiente.</span></div>';
+  }
   var s1=parseInt((document.getElementById('cvf-s1')||{}).value)||1;
   var s2=parseInt((document.getElementById('cvf-s2')||{}).value)||53;
   if(s1>s2){var t=s1;s1=s2;s2=t;}
   var tieneDatos=Object.keys(CVF_DATA.semanas||{}).length>0 || (CVF_DATA.sem0||0)!==0;
-  if(!tieneDatos){ cont.innerHTML='<div style="text-align:center;padding:30px;color:var(--g3)">Aún no tienes reportes ni facturación registrados.</div>'; return; }
+  if(!tieneDatos){ cont.innerHTML=avisoIni+'<div style="text-align:center;padding:30px;color:var(--g3)">Aún no tienes reportes ni facturación registrados.</div>'; return; }
   var key=(CVF_DATA.coord||'')+'|'+(CVF_DATA.adm||'');
-  cont.innerHTML=consBuildCard(key, CVF_DATA, s1, s2);
+  cont.innerHTML=avisoIni+consBuildCard(key, CVF_DATA, s1, s2);
 }
 
 function consExpandirTodos(){
@@ -24122,7 +24277,17 @@ function usarCobro(val, sem, coord){
 // Aplica al guardar en Coordinador (agregarAlLote) y Administrativo (rcGuardar)
 // ═══════════════════════════════════════════
 
-function chkDupLabor(ced, sem, dia, labId){
+// Dos registros son del mismo año si coinciden, o si a alguno le falta el dato
+// (registros viejos que se guardaron sin año).
+function mismoAnio(a, b){
+  var x=parseInt(a,10)||0, y=parseInt(b,10)||0;
+  return !x || !y || x===y;
+}
+
+// El AÑO importa: sin él, un registro de la semana 01 de 2026 se marcaría como
+// duplicado de uno de la 01 de 2027, y el coordinador cancelaría un registro
+// que estaba bien. Si no se pasa año, se compara solo por semana, como antes.
+function chkDupLabor(ced, sem, dia, labId, anio){
   // Busca un registro existente con la misma combinación en TODAS las caches disponibles
   // (REGS + TD_REGS_CACHE + MR_CACHE) usando getAllRegs() para máxima cobertura local
   // Solo cuenta para tipo 'labor' (no novedades ni vacíos)
@@ -24133,19 +24298,21 @@ function chkDupLabor(ced, sem, dia, labId){
     return r.tipo==='labor' &&
            String(r.ced)===String(ced) &&
            String(r.sem)===String(sem) &&
+           mismoAnio(r.anio, anio) &&
            String(r.dia)===String(dia) &&
            String(r.labId||'')===String(labId);
   });
 }
 
 // Detecta duplicados también dentro del LOTE (registros aún no enviados)
-function chkDupLaborLote(ced, sem, dia, labId){
+function chkDupLaborLote(ced, sem, dia, labId, anio){
   if(!ced||!sem||!dia||!labId) return null;
   if(!Array.isArray(LOTE)) return null;
   return LOTE.find(function(r){
     return r.tipo==='labor' &&
            String(r.ced)===String(ced) &&
            String(r.sem)===String(sem) &&
+           mismoAnio(r.anio, anio) &&
            String(r.dia)===String(dia) &&
            String(r.labId||'')===String(labId);
   });
@@ -24161,35 +24328,76 @@ var DUP_IDX_SEMS={};      // semanas cubiertas por el índice {38:true}
 var COORD_LISTO=false;    // precarga del módulo coordinador completa
 var DC_SEMS_CARGADAS={};  // semanas del propio coordinador ya cargadas (dashboard)
 
-function dupKey(ced,sem,dia,labId){
-  return String(ced==null?'':ced).replace(/[,.\s]/g,'').trim()+'|'+(parseInt(sem)||0)+'|'+String(dia||'').trim()+'|'+String(labId||'').trim();
+// La llave lleva el AÑO. Sin él, la semana 01 de 2026 y la de 2027 comparten
+// entrada y el índice avisa de un duplicado que no existe.
+function dupKey(ced,sem,dia,labId,anio){
+  return String(ced==null?'':ced).replace(/[,.\s]/g,'').trim()+'|'+(parseInt(anio)||0)+'|'+(parseInt(sem)||0)+'|'+String(dia||'').trim()+'|'+String(labId||'').trim();
 }
 // Semanas en las que el coordinador puede subir: anterior, actual, siguiente + las que tengan permiso vigente
+// Devuelve PARES (semana, año). Antes devolvía solo el número, y en la semana
+// 01 la "anterior" daba 0 y se descartaba: el coordinador no podía reportar la
+// última semana del año pasado, que es justo la que le falta en esos días.
 function coordSemanasAbiertas(){
-  var sa=getSemActualNum();
-  var sems={}; [sa-1,sa,sa+1].forEach(function(s){ if(s>0&&s<60) sems[s]=true; });
+  var sa=getSemActualNum(), aHoy=ANIO_ACTIVO;
+  var vistos={}, out=[];
+  function meter(sem, anio){
+    if(!sem||!anio) return;
+    var k=anio+'_'+String(sem).padStart(2,'0');
+    if(vistos[k]) return;
+    vistos[k]=1; out.push({sem:String(sem).padStart(2,'0'), anio:anio});
+  }
+  var ant=semanaAnterior(String(sa).padStart(2,'0'), aHoy);
+  if(ant) meter(ant.sem, ant.anio);
+  meter(String(sa).padStart(2,'0'), aHoy);
+  var sig=semanaSiguienteDe(String(sa).padStart(2,'0'), aHoy);
+  if(sig) meter(sig.sem, sig.anio);
+
   var c=String(S.u||'').trim().toUpperCase(), ahora=Date.now();
   (PERMISOS_SUBIDA||[]).forEach(function(p){
     if(String(p.COORDINADOR||'').trim().toUpperCase()!==c) return;
     var v=new Date(String(p.VENCE||'').replace(' ','T')+':00');
-    if(isNaN(v.getTime())||v.getTime()>ahora){ var s=parseInt(p.SEMANA)||0; if(s>0) sems[s]=true; }
+    if(isNaN(v.getTime())||v.getTime()>ahora){
+      var sp=parseInt(p.SEMANA)||0;
+      // El permiso se guarda sin año (la tabla permisos_subida todavía no lo
+      // tiene); se entiende del año en curso.
+      if(sp>0) meter(String(sp).padStart(2,'0'), parseInt(p.ANIO)||aHoy);
+    }
   });
-  return Object.keys(sems).map(Number);
+  return out;
 }
-function cargarIndiceDup(semanas, cb){
-  var faltan=(semanas||[]).filter(function(s){return !DUP_IDX_SEMS[s];});
-  if(!faltan.length){ if(cb)cb(true); return; }
-  fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({accion:'getIndiceDup',semanas:faltan})})
-  .then(function(r){return r.json();})
-  .then(function(d){
-    if(!d||!d.ok){ if(cb)cb(false); return; }
-    (d.items||[]).forEach(function(it){ DUP_IDX[dupKey(it[0],it[1],it[2],it[3])]=it[4]||''; });
-    (d.semanas||faltan).forEach(function(s){ DUP_IDX_SEMS[parseInt(s)]=true; });
-    if(cb)cb(true);
-  }).catch(function(){ if(cb)cb(false); });
+// El índice se pide POR AÑO. El servidor ya lo esperaba; el navegador no se lo
+// mandaba, así que traía el año de hoy aunque se estuviera mirando otro.
+// Recibe PARES (semana, año) — o números sueltos, que se entienden del año en
+// curso — y pide el índice de cada año por separado.
+function cargarIndiceDup(semanas, cb, anio){
+  var base=parseInt(anio,10)||ANIO_ACTIVO;
+  var porAnio={};
+  (semanas||[]).forEach(function(x){
+    var sem = (x && typeof x==='object') ? parseInt(x.sem,10) : parseInt(x,10);
+    var a   = (x && typeof x==='object' && x.anio) ? parseInt(x.anio,10) : base;
+    if(!sem || !a) return;
+    if(DUP_IDX_SEMS[a+'_'+sem]) return;          // ese año-semana ya está
+    (porAnio[a]=porAnio[a]||[]).push(sem);
+  });
+  var anios=Object.keys(porAnio);
+  if(!anios.length){ if(cb)cb(true); return; }
+  var faltan=anios.length, hubo=true;
+  anios.forEach(function(aStr){
+    var a=parseInt(aStr,10), lista=porAnio[aStr];
+    fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({accion:'getIndiceDup',semanas:lista,anio:a})})
+    .then(function(r){return r.json();})
+    .then(function(d){
+      if(!d||!d.ok){ hubo=false; }
+      else {
+        (d.items||[]).forEach(function(it){ DUP_IDX[dupKey(it[0],it[1],it[2],it[3],a)]=it[4]||''; });
+        (d.semanas||lista).forEach(function(sx){ DUP_IDX_SEMS[a+'_'+(parseInt(sx)||0)]=true; });
+      }
+      if(--faltan===0 && cb) cb(hubo);
+    }).catch(function(){ hubo=false; if(--faltan===0 && cb) cb(false); });
+  });
 }
 function dupIdxAgregar(regs){
-  (regs||[]).forEach(function(r){ if(r.tipo==='labor'&&r.labId) DUP_IDX[dupKey(r.ced,r.sem,r.dia,r.labId)]=r.coord||S.u||''; });
+  (regs||[]).forEach(function(r){ if(r.tipo==='labor'&&r.labId) DUP_IDX[dupKey(r.ced,r.sem,r.dia,r.labId,r.anio||ANIO_ACTIVO)]=r.coord||S.u||''; });
 }
 // Registros del PROPIO coordinador para una semana (lo que necesita el dashboard)
 
@@ -24438,30 +24646,31 @@ function mostrarModalDup(regExistente, regNuevo, esEnLote){
 
 // Wrapper: revisa duplicado y abre el modal si encuentra uno
 // Devuelve Promise<boolean>: true=puede continuar, false=usuario canceló
-async function checkAndConfirmDup(ced, sem, dia, labId, regNuevo){
+async function checkAndConfirmDup(ced, sem, dia, labId, regNuevo, anio){
   // Marca en el registro nuevo si el usuario ACEPTÓ subir un duplicado (para no preguntarle otra vez al enviar)
   function marcar(ok){ if(ok&&regNuevo) regNuevo._dupOk=true; return ok; }
 
   // 1) Revisar LOTE local (los registros que ya están en el lote pendiente de enviar)
-  var existeLote=chkDupLaborLote(ced, sem, dia, labId);
+  var existeLote=chkDupLaborLote(ced, sem, dia, labId, anio);
   if(existeLote){
     return marcar(await mostrarModalDup(existeLote, regNuevo, true));
   }
 
   // 2) Revisar las caches locales (REGS + TD_REGS_CACHE + MR_CACHE vía getAllRegs)
-  var existeReg=chkDupLabor(ced, sem, dia, labId);
+  var existeReg=chkDupLabor(ced, sem, dia, labId, anio);
   if(existeReg){
     return marcar(await mostrarModalDup(existeReg, regNuevo, false));
   }
 
   // 3) Índice liviano (módulo coordinador): si la semana está cubierta, es la fuente de verdad (instantáneo)
   var semN=parseInt(sem)||0;
-  if(DUP_IDX_SEMS[semN]){
-    var k=dupKey(ced,sem,dia,labId);
+  var anioIdx=parseInt(anio,10)||ANIO_ACTIVO;
+  if(DUP_IDX_SEMS[anioIdx+'_'+semN]){
+    var k=dupKey(ced,sem,dia,labId,anioIdx);
     if(!Object.prototype.hasOwnProperty.call(DUP_IDX,k)) return true; // no hay duplicado
     // Coincidencia: traer el detalle SOLO de ese registro para mostrar el aviso completo
     try{
-      var rd=await fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({accion:'verificarDuplicado', ced:ced, sem:sem, dia:dia, labId:labId})});
+      var rd=await fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({accion:'verificarDuplicado', ced:ced, sem:sem, dia:dia, labId:labId, anio:anioIdx})});
       var dd=await rd.json();
       if(dd.ok && dd.existe && dd.registro) return marcar(await mostrarModalDup(dd.registro, regNuevo, false));
       if(dd.ok && !dd.existe) return true; // ya no existe (lo borraron): no es duplicado
