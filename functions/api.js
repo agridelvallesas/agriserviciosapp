@@ -69,6 +69,7 @@ const PORTADAS = new Set([
   'encuestasVencimientos',
   // Descuentos a terceros:
   'descTerceros', 'descSaldos', 'descCotejar', 'descCargar', 'descPago', 'descForma', 'descDetalle', 'descPorLiquidar', 'descPlanQuincena', 'descDesdeAcumulados',
+  'descConfig', 'descGuardarConfig', 'descGuardarTercero', 'descInactivarTercero', 'descBorrarTercero', 'descGuardarConcepto', 'descQuitarConcepto',
   'guardarEncuesta', 'editarEncuesta', 'eliminarEncuesta',
   'encuestaComparar', 'encuestaAplicar',
   // Consolidado de nómina (lo último que salía hacia Apps Script):
@@ -214,6 +215,13 @@ export async function onRequestPost({ request, env }) {
     else if (accion === 'descPorLiquidar') r = await accionDescPorLiquidar(body, env);
     else if (accion === 'descPlanQuincena') r = await accionDescPlanQuincena(body, env);
     else if (accion === 'descDesdeAcumulados') r = await accionDescDesdeAcumulados(body, env);
+    else if (accion === 'descConfig') r = await accionDescConfig(body, env);
+    else if (accion === 'descGuardarConfig') r = await accionDescGuardarConfig(body, env);
+    else if (accion === 'descGuardarTercero') r = await accionDescGuardarTercero(body, env);
+    else if (accion === 'descInactivarTercero') r = await accionDescInactivarTercero(body, env);
+    else if (accion === 'descBorrarTercero') r = await accionDescBorrarTercero(body, env);
+    else if (accion === 'descGuardarConcepto') r = await accionDescGuardarConcepto(body, env);
+    else if (accion === 'descQuitarConcepto') r = await accionDescQuitarConcepto(body, env);
     else if (accion === 'getNominaQna')         r = await accionGetNominaQna(body, env);
     else if (accion === 'guardarNominaQna')     r = await accionGuardarNominaQna(body, env);
     else if (accion === 'getConceptosNom')      r = await accionGetConceptosNom(body, env);
@@ -530,17 +538,31 @@ async function getCoordinadores(env) {
   }));
 }
 async function getQuincenas(env) {
-  const filas = await sb(env, 'quincenas?select=sem,periodo_semana,dias,quincena,periodo_quincena,fecha_pago&order=id');
+  // 'anio' es el año del CALENDARIO DE SEMANAS al que pertenece cada semana.
+  // No es el año del rotulo: la semana 01 de 2027 empieza el 28 de diciembre
+  // de 2026, asi que en la 02 quincena de diciembre esa fila lleva 2027. Si la
+  // columna todavia no existe o viene vacia, el navegador lo deduce del rotulo
+  // y del salto de numero de semana.
+  let filas;
+  try {
+    filas = await sb(env, 'quincenas?select=sem,periodo_semana,dias,quincena,periodo_quincena,fecha_pago,anio&order=id');
+  } catch (e) {
+    // La columna todavia no esta (falta correr 57_quincenas_anio.sql)
+    filas = await sb(env, 'quincenas?select=sem,periodo_semana,dias,quincena,periodo_quincena,fecha_pago&order=id');
+  }
   const q = {}; let qnaActual = '';
   for (const f of filas) {
     const sem = String(f.sem || '').trim(), dias = parseInt(f.dias) || 0;
     const qna = String(f.quincena || '').trim(), perQna = String(f.periodo_quincena || '').trim();
     const pago = String(f.fecha_pago || '').trim();
+    const anio = parseInt(f.anio) || 0;
     if (qna) qnaActual = qna;
     if (sem && dias > 0 && qnaActual) {
       if (!q[qnaActual]) q[qnaActual] = { id: qnaActual, n: qnaActual + (pago ? ' (pago: ' + pago + ')' : ''), periodoQna: perQna, fechaPago: pago, sems: [] };
       const numSem = sem.replace('SEM ', '').replace('SEM', '').trim().padStart(2, '0');
-      q[qnaActual].sems.push({ s: numSem, d: dias });
+      const fila = { s: numSem, d: dias };
+      if (anio) fila.anio = anio;
+      q[qnaActual].sems.push(fila);
     }
   }
   return Object.values(q);
@@ -3811,8 +3833,9 @@ async function accionDescSaldos(body, env) {
     ultimo_pago: f.ultimo_pago ? String(f.ultimo_pago).slice(0, 10) : '',
     debe: descNum(f.debe), debe_con_mes: descNum(f.debe_con_mes),
   }));
-  const deben = data.filter((f) => f.debe > 1000);
-  return { ok: true, data, conteos: {
+  const cfg = await descConfigLeer(env);
+  const deben = data.filter((f) => f.debe > cfg.umbral_deuda);
+  return { ok: true, data, umbral: cfg.umbral_deuda, conteos: {
     inscritos: data.length,
     deben: deben.length,
     total_debe: Math.round(deben.reduce((a, f) => a + f.debe, 0)),
@@ -4032,11 +4055,211 @@ async function accionDescDetalle(body, env) {
 // meses encima un descuento doble lo puede dejar sin sueldo. Quien
 // hace la nomina decide a quien se lo recupera.
 
+// Los ajustes del modulo. Si la tabla todavia no existe, se usan los
+// mismos valores que estaban fijos antes, para que nada se rompa.
+const DESC_CONFIG_DEF = { umbral_deuda: 1000, peso_impar: 'primera', aviso_jornada_grande: 25 };
+
+async function descConfigLeer(env) {
+  try {
+    const filas = await sbAll(env, 'desc_config?select=clave,valor');
+    const c = Object.assign({}, DESC_CONFIG_DEF);
+    filas.forEach((f) => {
+      const k = String(f.clave || '');
+      if (k === 'peso_impar') c.peso_impar = (String(f.valor) === 'segunda') ? 'segunda' : 'primera';
+      else if (k in c) {
+        const n = parseInt(f.valor, 10);
+        if (!isNaN(n) && n >= 0) c[k] = n;
+      }
+    });
+    return c;
+  } catch (e) {
+    return Object.assign({}, DESC_CONFIG_DEF);
+  }
+}
+
+// Reparte la cuota del mes entre las dos quincenas.
+//
+// Con una cuota impar (32.727) no se puede partir en dos iguales. Antes
+// las dos quincenas redondeaban hacia arriba y se descontaba 1 peso DE
+// MAS cada mes, lo que dejaba sobrepagos que no existian. Ahora una de
+// las dos se lleva el peso que sobra y la otra es la resta, asi la suma
+// da siempre la cuota exacta.
+function descMitades(cuota, pesoImpar) {
+  const total = Math.round(cuota);
+  const baja = Math.floor(total / 2);
+  const alta = total - baja;
+  return (pesoImpar === 'segunda') ? { primera: baja, segunda: alta }
+                                   : { primera: alta, segunda: baja };
+}
+
 // ¿Es la primera quincena del mes? Se mira el dia: 1 a 15 es la
 // primera, 16 en adelante la segunda.
 function descEsPrimera(fecha) {
   const d = parseInt(String(fecha || '').slice(8, 10), 10);
   return !(d >= 16);
+}
+
+// ── Configuración del módulo ───────────────────────────────────────
+
+// Todo lo que hace falta para la pantalla de configuración, en una
+// sola llamada: terceros, sus conceptos, los ajustes, y los conceptos
+// de acumulados que todavia no son de nadie.
+async function accionDescConfig(body, env) {
+  let terceros, conceptos, cfg;
+  try {
+    [terceros, conceptos] = await Promise.all([
+      sbAll(env, 'terceros?select=*&order=nombre'),
+      sbAll(env, 'terceros_conceptos?select=*&order=concepto'),
+    ]);
+    cfg = await descConfigLeer(env);
+  } catch (e) {
+    return { ok: false, cod: 'FALTA_TABLA',
+      error: 'Falta correr 54_configuracion_descuentos.sql en Supabase.' };
+  }
+
+  // los conceptos de acumulados que no son de ningun tercero
+  const mapeados = new Set(conceptos.map((c) => String(c.concepto || '').trim().toUpperCase()));
+  const huerfanos = [];
+  try {
+    const acum = await sbAll(env, 'acumulados?select=concepto,valor&limit=60000');
+    const cuenta = new Map();
+    acum.forEach((a) => {
+      const c = String(a.concepto || '').trim().toUpperCase();
+      if (!c || mapeados.has(c)) return;
+      if (!cuenta.has(c)) cuenta.set(c, { concepto: c, filas: 0, valor: 0 });
+      const x = cuenta.get(c); x.filas++; x.valor += Math.abs(descNum(a.valor));
+    });
+    cuenta.forEach((v) => huerfanos.push({ concepto: v.concepto, filas: v.filas, valor: Math.round(v.valor) }));
+    huerfanos.sort((a, b) => b.valor - a.valor);
+  } catch (e) { /* sin acumulados la pantalla sirve igual */ }
+
+  const porTercero = new Map();
+  conceptos.forEach((c) => {
+    const k = String(c.tercero_id);
+    if (!porTercero.has(k)) porTercero.set(k, []);
+    porTercero.get(k).push({ id: String(c.id), concepto: c.concepto || '', nota: c.nota || '' });
+  });
+
+  return { ok: true,
+    config: cfg,
+    terceros: terceros.map((t) => ({
+      id: String(t.id), nombre: t.nombre || '', clase: t.clase || 'tercero',
+      regla_cobro: t.regla_cobro || 'primera',
+      nit: t.nit || '', contacto: t.contacto || '', telefono: t.telefono || '',
+      correo: t.correo || '', direccion: t.direccion || '',
+      dia_corte: t.dia_corte == null ? null : parseInt(t.dia_corte, 10),
+      activo: t.activo !== false, nota: t.nota || '',
+      conceptos: porTercero.get(String(t.id)) || [],
+    })),
+    huerfanos: huerfanos.slice(0, 60),
+    total_huerfanos: huerfanos.length,
+  };
+}
+
+async function accionDescGuardarConfig(body, env) {
+  const cambios = (body && body.config) || {};
+  const quien = (body && body._ses && body._ses.u) || (body && body.usuario) || '';
+  const VALIDO = {
+    umbral_deuda: (v) => { const n = parseInt(v, 10); return (!isNaN(n) && n >= 0 && n <= 10000000) ? String(n) : null; },
+    peso_impar: (v) => (String(v) === 'segunda' ? 'segunda' : (String(v) === 'primera' ? 'primera' : null)),
+    aviso_jornada_grande: (v) => { const n = parseInt(v, 10); return (!isNaN(n) && n >= 1 && n <= 500) ? String(n) : null; },
+  };
+  const malas = [];
+  for (const k of Object.keys(cambios)) {
+    if (!(k in VALIDO)) { malas.push(k); continue; }
+    const v = VALIDO[k](cambios[k]);
+    if (v === null) { malas.push(k); continue; }
+    await sbUpsert(env, 'desc_config',
+      [{ clave: k, valor: v, actualizado_en: new Date().toISOString(), actualizado_por: quien }], 'clave');
+  }
+  if (malas.length) return { ok: false, error: 'No se pudo guardar: ' + malas.join(', ') };
+  return { ok: true, config: await descConfigLeer(env) };
+}
+
+async function accionDescGuardarTercero(body, env) {
+  const nombre = String((body && body.nombre) || '').trim().toUpperCase();
+  if (!nombre) return { ok: false, error: 'El tercero necesita un nombre' };
+  const REGLAS = ['mitad', 'primera', 'quincenal'];
+  const regla = REGLAS.indexOf(String((body && body.regla_cobro) || '')) >= 0 ? body.regla_cobro : 'primera';
+  const dia = encLimpiaEntero(body && body.dia_corte);
+  const fila = {
+    nombre,
+    clase: String((body && body.clase) || '') === 'prestamo' ? 'prestamo' : 'tercero',
+    regla_cobro: regla,
+    nit: String((body && body.nit) || '').trim().slice(0, 40) || null,
+    contacto: String((body && body.contacto) || '').trim().slice(0, 120) || null,
+    telefono: String((body && body.telefono) || '').trim().slice(0, 60) || null,
+    correo: String((body && body.correo) || '').trim().slice(0, 160) || null,
+    direccion: String((body && body.direccion) || '').trim().slice(0, 200) || null,
+    dia_corte: (dia !== null && dia >= 1 && dia <= 31) ? dia : null,
+    nota: String((body && body.nota) || '').trim().slice(0, 500) || null,
+    activo: body && body.activo === false ? false : true,
+  };
+  const id = encLimpiaEntero(body && body.id);
+  if (id) {
+    const otro = await sb(env, 'terceros?select=id&nombre=eq.' + encodeURIComponent(nombre) + '&id=neq.' + id + '&limit=1');
+    if (otro.length) return { ok: false, error: 'Ya hay otro tercero con ese nombre' };
+    await sbWrite(env, 'PATCH', 'terceros?id=eq.' + id, fila);
+    return { ok: true, id: String(id) };
+  }
+  const ex = await sb(env, 'terceros?select=id&nombre=eq.' + encodeURIComponent(nombre) + '&limit=1');
+  if (ex.length) return { ok: false, error: 'Ya hay un tercero con ese nombre' };
+  const r = await sbWrite(env, 'POST', 'terceros', [fila]);
+  return { ok: true, id: (r && r[0] && r[0].id) ? String(r[0].id) : '' };
+}
+
+// No se borra un tercero que ya tiene movimientos: se inactiva. Borrarlo
+// se llevaria por delante sus cargos y sus pagos, y con ellos el
+// historial de lo que la gente pago.
+async function accionDescInactivarTercero(body, env) {
+  const id = encLimpiaEntero(body && body.id);
+  if (!id) return { ok: false, error: 'Falta el tercero' };
+  const activo = !(body && body.activo === false);
+  await sbWrite(env, 'PATCH', 'terceros?id=eq.' + id, { activo });
+  return { ok: true, activo };
+}
+
+async function accionDescBorrarTercero(body, env) {
+  const id = encLimpiaEntero(body && body.id);
+  if (!id) return { ok: false, error: 'Falta el tercero' };
+  const [cargos, pagos] = await Promise.all([
+    sbPage(env, 'descuentos_cargos?select=id&tercero_id=eq.' + id, 0, 1),
+    sbPage(env, 'descuentos_pagos?select=id&tercero_id=eq.' + id, 0, 1),
+  ]);
+  const nC = (cargos && cargos.total) || 0, nP = (pagos && pagos.total) || 0;
+  if ((nC || nP) && !(body && body.confirmaBorrar === true)) {
+    return { ok: false, cod: 'TIENE_MOVIMIENTOS', cargos: nC, pagos: nP,
+      error: 'Ese tercero tiene ' + nC + ' cargos y ' + nP + ' pagos guardados.' };
+  }
+  await sbWrite(env, 'DELETE', 'terceros?id=eq.' + id, null);
+  return { ok: true, borrados: { cargos: nC, pagos: nP } };
+}
+
+// Asignarle a un tercero un nombre de concepto de la nomina. El mismo
+// concepto no puede ser de dos terceros: no se sabria a cual abonarle.
+async function accionDescGuardarConcepto(body, env) {
+  const tid = encLimpiaEntero(body && body.tercero_id);
+  const concepto = String((body && body.concepto) || '').trim().toUpperCase();
+  if (!tid || !concepto) return { ok: false, error: 'Falta el tercero o el concepto' };
+  const ex = await sb(env,
+    'terceros_conceptos?select=id,tercero_id&concepto=eq.' + encodeURIComponent(concepto) + '&limit=1');
+  if (ex.length && String(ex[0].tercero_id) !== String(tid)) {
+    const t = await sb(env, 'terceros?select=nombre&id=eq.' + ex[0].tercero_id + '&limit=1');
+    return { ok: false, cod: 'YA_ASIGNADO',
+      error: 'El concepto "' + concepto + '" ya es de ' + ((t[0] && t[0].nombre) || 'otro tercero')
+           + '. Quíteselo a ese primero.' };
+  }
+  if (ex.length) return { ok: true, id: String(ex[0].id), yaEstaba: true };
+  const r = await sbWrite(env, 'POST', 'terceros_conceptos',
+    [{ tercero_id: tid, concepto, nota: String((body && body.nota) || '').slice(0, 200) || null }]);
+  return { ok: true, id: (r && r[0] && r[0].id) ? String(r[0].id) : '' };
+}
+
+async function accionDescQuitarConcepto(body, env) {
+  const id = encLimpiaEntero(body && body.id);
+  if (!id) return { ok: false, error: 'Falta el concepto' };
+  await sbWrite(env, 'DELETE', 'terceros_conceptos?id=eq.' + id, null);
+  return { ok: true };
 }
 
 async function accionDescPlanQuincena(body, env) {
@@ -4047,6 +4270,7 @@ async function accionDescPlanQuincena(body, env) {
   const primera = descEsPrimera(fecha);
   const periodo = fecha.slice(0, 7) + '-01';
 
+  const cfg = await descConfigLeer(env);
   let terceros, saldos, cargos;
   try {
     [terceros, saldos, cargos] = await Promise.all([
@@ -4090,8 +4314,10 @@ async function accionDescPlanQuincena(body, env) {
 
     // cuanto toca esta quincena segun la regla
     let toca = 0;
-    if (r === 'mitad') toca = Math.round(cuotaMes / 2);
-    else if (r === 'primera') toca = primera ? cuotaMes : 0;
+    if (r === 'mitad') {
+      const m = descMitades(cuotaMes, cfg.peso_impar);
+      toca = primera ? m.primera : m.segunda;
+    } else if (r === 'primera') toca = primera ? Math.round(cuotaMes) : 0;
     else toca = 0;   // quincenal: lo manda el tercero, no se calcula
 
     const atraso = Math.max(0, Math.round(descNum(s.debe)));
@@ -4115,16 +4341,16 @@ async function accionDescPlanQuincena(body, env) {
 
   filas.sort((a, b) => (a.tercero + a.nombres).localeCompare(b.tercero + b.nombres));
   const deNomina = filas.filter((f) => f.por_nomina && !f.retirado);
-  return { ok: true, fecha, primera, periodo,
+  return { ok: true, fecha, primera, periodo, umbral: cfg.umbral_deuda, peso_impar: cfg.peso_impar,
     data: filas,
     conteos: {
       personas: deNomina.length,
       a_descontar: Math.round(deNomina.reduce((a, f) => a + f.pendiente, 0)),
       ya_descontado: Math.round(filas.reduce((a, f) => a + f.ya_descontado, 0)),
-      con_atraso: deNomina.filter((f) => f.atraso > 1000).length,
-      total_atraso: Math.round(deNomina.filter((f) => f.atraso > 1000).reduce((a, f) => a + f.atraso, 0)),
+      con_atraso: deNomina.filter((f) => f.atraso > cfg.umbral_deuda).length,
+      total_atraso: Math.round(deNomina.filter((f) => f.atraso > cfg.umbral_deuda).reduce((a, f) => a + f.atraso, 0)),
       no_por_nomina: filas.filter((f) => !f.por_nomina).length,
-      retirados: filas.filter((f) => f.retirado && (f.toca > 0 || f.atraso > 1000)).length,
+      retirados: filas.filter((f) => f.retirado && (f.toca > 0 || f.atraso > cfg.umbral_deuda)).length,
     } };
 }
 
@@ -4144,14 +4370,31 @@ async function accionDescDesdeAcumulados(body, env) {
   }
   const soloVer = body && body.soloVer === true;
 
+  // Un tercero puede tener VARIOS nombres de concepto: el mismo
+  // descuento a veces viene escrito de formas distintas en la nomina.
+  // Se lee de terceros_conceptos; si esa tabla no existe todavia, se
+  // cae al campo viejo para no dejar el modulo inservible.
   const terceros = await sbAll(env, 'terceros?select=id,nombre,concepto_nomina');
+  const nombrePorId = new Map(terceros.map((t) => [String(t.id), t.nombre]));
   const porConcepto = new Map();
-  terceros.forEach((t) => {
-    const c = String(t.concepto_nomina || '').trim().toUpperCase();
-    if (c) porConcepto.set(c, { id: t.id, nombre: t.nombre });
-  });
+  let conTabla = false;
+  try {
+    const mapa = await sbAll(env, 'terceros_conceptos?select=tercero_id,concepto');
+    mapa.forEach((m) => {
+      const c = String(m.concepto || '').trim().toUpperCase();
+      if (c) porConcepto.set(c, { id: m.tercero_id, nombre: nombrePorId.get(String(m.tercero_id)) || '' });
+    });
+    conTabla = true;
+  } catch (e) { /* sin la tabla, se usa el campo viejo */ }
+  if (!conTabla) {
+    terceros.forEach((t) => {
+      const c = String(t.concepto_nomina || '').trim().toUpperCase();
+      if (c) porConcepto.set(c, { id: t.id, nombre: t.nombre });
+    });
+  }
   if (!porConcepto.size) {
-    return { ok: false, error: 'Ningun tercero tiene puesto el concepto de nomina' };
+    return { ok: false, error: 'Ningun tercero tiene conceptos de nomina asignados. '
+      + 'Vaya a la pestaña de Configuracion y asigneselos.' };
   }
 
   let acum;
@@ -4223,7 +4466,8 @@ async function accionDescPorLiquidar(body, env) {
       error: 'Todavia no estan creadas las tablas de descuentos.' };
   }
   const ced = descCed(body && body.cedula);
-  let data = filas.filter((f) => descNum(f.debe) > 1000);
+  const cfg = await descConfigLeer(env);
+  let data = filas.filter((f) => descNum(f.debe) > cfg.umbral_deuda);
   if (ced) data = data.filter((f) => String(f.cedula) === ced);
   data = data.map((f) => ({
     tercero_id: String(f.tercero_id), tercero: f.tercero || '',
@@ -5193,7 +5437,9 @@ const ACCIONES_CONOCIDAS = [
   'getConfigEmpresa', 'getConsolidadoCoord', 'getConsolidadoTodos', 'getContratos',
   'getCoordinadoresAdmin', 'getCruces', 'getDatos', 'getDetallado', 'getEncuesta',
   'descCargar', 'descCotejar', 'descDesdeAcumulados', 'descDetalle', 'descForma', 'descPago',
-  'descPlanQuincena', 'descPorLiquidar', 'descSaldos', 'descTerceros',
+  'descBorrarTercero', 'descConfig', 'descGuardarConcepto', 'descGuardarConfig',
+  'descGuardarTercero', 'descInactivarTercero', 'descPlanQuincena', 'descPorLiquidar',
+  'descQuitarConcepto', 'descSaldos', 'descTerceros',
   'encuestasVencimientos',
   'getEncuestaHistorial', 'getEncuestas', 'getEncuestasResumen', 'getFacResponsables',
   'getFacturas', 'getFotoTrabajador', 'getIncapacidades', 'getIndiceDup',
