@@ -3892,6 +3892,60 @@ var ANIO_ACTIVO = (function(){
   return 2026;
 })();
 
+// ── DE QUÉ AÑO ES CADA SEMANA DE UNA QUINCENA ─────────────────────────────
+// El calendario de semanas no arranca el 1 de enero: la semana 01 de 2027
+// empieza el lunes 28 de diciembre de 2026. Por eso la 02 quincena de
+// diciembre usa las semanas 51 y 52 DE 2026 más la 01 DE 2027, y si se piden
+// todas con el mismo año se traen los registros equivocados o ninguno.
+//
+// El año de cada semana sale, en este orden:
+//   1. de la columna 'anio' de la tabla quincenas, cuando esté puesta;
+//   2. si no, del año que diga el rótulo ("02 QNA DICIEMBRE DE 2026") más el
+//      salto: si un número de semana es MENOR que el anterior de la lista, es
+//      que ahí cambió el año.
+function qnaAnioBase(qna){
+  // El año sale del rótulo. Se miran el id y el nombre, porque según de dónde
+  // venga la quincena el año puede estar en cualquiera de los dos.
+  var textos=[qna&&qna.id, qna&&qna.n, qna&&qna.periodoQna];
+  for(var i=0;i<textos.length;i++){
+    var m=String(textos[i]||'').match(/(20\d\d)/);
+    if(m) return parseInt(m[1],10);
+  }
+  return ANIO_ACTIVO;
+}
+// La semana ANTERIOR a una, cruzando el año hacia atrás cuando toca: antes de
+// la semana 01 de 2027 está la 52 de 2026, no una "semana 00".
+function semanaAnterior(sem, anio){
+  var n=parseInt(sem,10), a=parseInt(anio,10)||ANIO_ACTIVO;
+  if(!n) return null;
+  if(n>1) return {sem:String(n-1).padStart(2,'0'), anio:a};
+  if(!CAL_ANIOS[a-1]) return null;                 // no hay año anterior cargado
+  return {sem:String(semanasDeAnio(a-1)).padStart(2,'0'), anio:a-1};
+}
+function qnaSemanas(qna){
+  if(!qna || !qna.sems) return [];
+  var anio=qnaAnioBase(qna), prev=0, out=[];
+  qna.sems.forEach(function(sd){
+    var sem=String(sd.s==null?'':sd.s).padStart(2,'0');
+    var n=parseInt(sem,10)||0;
+    if(sd.anio) anio=parseInt(sd.anio,10)||anio;     // lo que diga la tabla manda
+    else if(prev && n<prev) anio=anio+1;             // saltó hacia atrás: año nuevo
+    prev=n;
+    out.push({sem:sem, anio:anio, d:sd.d});
+  });
+  return out;
+}
+// ¿Este registro cae en alguna de las semanas de la quincena? Se compara por
+// semana Y año. Un registro viejo sin año se compara solo por semana, como antes.
+function enSemanasQna(lista, r){
+  var sem=String(r.sem==null?'':r.sem).padStart(2,'0');
+  var a=parseInt(r.anio,10)||0;
+  for(var i=0;i<lista.length;i++){
+    if(lista[i].sem===sem && (!a || lista[i].anio===a)) return true;
+  }
+  return false;
+}
+
 const SEM1_LUNES = new Date(2025, 11, 29);  // se conserva por compatibilidad
 
 // ── FESTIVOS DE COLOMBIA, POR AÑO ──
@@ -7500,7 +7554,7 @@ function vigPagoWorker(regs, T){
     var hd=r.vigHd||0, hn=r.vigHn||0;
     hVigTotal+=hd+hn;
     if(!hd && !hn) return;
-    var fechaDia=(typeof getFecha==='function')?getFecha(r.sem,r.dia):null;
+    var fechaDia=(typeof getFecha==='function')?getFecha(r.sem,r.dia,r.anio):null;
     var festDia=fechaDia?esDomFest(fechaDia):!!r.domFest;
     var fechaSig=fechaDia?new Date(fechaDia.getTime()+24*3600000):null;
     var festSig=fechaSig?esDomFest(fechaSig):festDia;
@@ -7537,7 +7591,7 @@ function vigSegHoras(r){
   var res={dOrd:0,nOrd:0,dFest:0,nFest:0};
   var hd=r.vigHd||0, hn=r.vigHn||0;
   if(!hd && !hn) return res;
-  var fechaDia=(typeof getFecha==='function')?getFecha(r.sem,r.dia):null;
+  var fechaDia=(typeof getFecha==='function')?getFecha(r.sem,r.dia,r.anio):null;
   if(!fechaDia){ if(hn>0){hd+=1;hn-=1;} res[r.domFest?'dFest':'dOrd']+=hd; res[r.domFest?'nFest':'nOrd']+=hn; return res; }
   var festDia=esDomFest(fechaDia);
   var fechaSig=new Date(fechaDia.getTime()+24*3600*1000);
@@ -7564,14 +7618,22 @@ function vigSegHoras(r){
 // justo un dia de auxilio.
 var VIG_DIAS_ORD = ['L','M','MI','J','V','S','D'];
 
-// El dia siguiente, en (semana, dia). Las semanas arrancan en lunes.
-function vigDiaSiguiente(sem, dia){
+// El dia siguiente, en (semana, dia, año). Las semanas arrancan en lunes.
+// Del domingo se pasa al lunes de la semana siguiente, y si esa era la ULTIMA
+// semana del año, al lunes de la semana 01 del año que entra. Esto importa en
+// diciembre: el domingo 27 de 2026 es la semana 52, y el lunes 28 ya es la
+// semana 01 DE 2027. Sin esto se devolvia una "semana 53" que no existe, y la
+// madrugada de ese turno se perdia.
+function vigDiaSiguiente(sem, dia, anio){
   var i = VIG_DIAS_ORD.indexOf(String(dia));
   if (i < 0) return null;
   var n = parseInt(sem, 10);
   if (isNaN(n)) return null;
-  if (i < 6) return {sem: String(n), dia: VIG_DIAS_ORD[i+1]};
-  return {sem: String(n+1), dia: 'L'};          // del domingo se pasa al lunes
+  var a = parseInt(anio, 10) || (typeof ANIO_ACTIVO !== 'undefined' ? ANIO_ACTIVO : 0);
+  if (i < 6) return {sem: String(n).padStart(2,'0'), dia: VIG_DIAS_ORD[i+1], anio: a};
+  var ultima = (typeof semanasDeAnio === 'function') ? semanasDeAnio(a) : 52;
+  if (n >= ultima) return {sem: '01', dia: 'L', anio: a + 1};
+  return {sem: String(n+1).padStart(2,'0'), dia: 'L', anio: a};
 }
 
 // Reparte las horas de un turno entre el dia del registro y la madrugada del
@@ -7701,21 +7763,27 @@ function togCnDet(ced,btn){
 // Precarga en background de las últimas 3 semanas (no bloquea UI)
 function precargarSemanasRecientes(){
   if(!QNAS||!QNAS.length) return;
-  // Tomar las semanas de la quincena actual y la anterior (suelen ser las más usadas)
-  var semasUsar=new Set();
-  var qActual=QNAS[0];
-  if(qActual&&qActual.sems) qActual.sems.forEach(function(s){semasUsar.add(s.s);});
-  if(QNAS[1]&&QNAS[1].sems) QNAS[1].sems.forEach(function(s){semasUsar.add(s.s);});
+  // Tomar las semanas de la quincena actual y la anterior (suelen ser las más
+  // usadas). Cada una con su año: en el cruce de año la misma quincena puede
+  // traer semanas de dos años distintos.
+  var vistas={}, lista=[];
+  [QNAS[0], QNAS[1]].forEach(function(q){
+    qnaSemanas(q).forEach(function(x){
+      var k=x.anio+'_'+x.sem;
+      if(!vistas[k]){ vistas[k]=1; lista.push({sem:x.sem, anio:x.anio}); }
+    });
+  });
 
-  var sems=Array.from(semasUsar).slice(0,3); // máximo 3
-  console.log('🔄 Pre-cargando semanas en background:', sems.join(', '));
+  var sems=lista.slice(0,3); // máximo 3
+  console.log('🔄 Pre-cargando semanas en background:', sems.map(function(x){return x.sem+'/'+x.anio;}).join(', '));
 
   function siguiente(){
     if(!sems.length){console.log('✅ Pre-carga completa');return;}
-    var sem=sems.shift();
+    var par=sems.shift();
+    var sem=par.sem, anioSem=par.anio;
     // Si ya está en caché localStorage no recargar
-    if(getSemanaCache(sem)){
-      var cached=getSemanaCache(sem);
+    if(getSemanaCache(sem, anioSem)){
+      var cached=getSemanaCache(sem, anioSem);
       var ids=new Set(TD_REGS_CACHE.map(regClave));
       cached.forEach(function(r){var _k=regClave(r); if(!ids.has(_k)){TD_REGS_CACHE.push(r);ids.add(_k);}});
       siguiente();
@@ -7723,7 +7791,7 @@ function precargarSemanasRecientes(){
     }
     // Cargar silenciosamente sin mostrar progreso (background)
     fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({
-      accion:'getRegistros', anio:ANIO_ACTIVO, sem:sem, desde:2
+      accion:'getRegistros', anio:anioSem, sem:sem, desde:2
     })})
     .then(function(r){return r.json();})
     .then(function(data){
@@ -7731,9 +7799,9 @@ function precargarSemanasRecientes(){
         var ids=new Set(TD_REGS_CACHE.map(regClave));
         var regsAcum=[];
         (data.registros||[]).forEach(function(r){var _k=regClave(r); if(!ids.has(_k)){TD_REGS_CACHE.push(r);ids.add(_k);}regsAcum.push(r);});
-        if(!data.hayMas) setSemanaCache(sem, regsAcum);
+        if(!data.hayMas) setSemanaCache(sem, regsAcum, anioSem);
         // Cargar siguientes lotes en background si hay más
-        if(data.hayMas && (data.registros&&data.registros.length) && data.siguienteFila>desde) cargarLotesBackground(sem, data.siguienteFila, regsAcum, function(){siguiente();});
+        if(data.hayMas && (data.registros&&data.registros.length) && data.siguienteFila>desde) cargarLotesBackground(sem, data.siguienteFila, regsAcum, function(){siguiente();}, anioSem);
         else siguiente();
       } else siguiente();
     }).catch(function(){siguiente();});
@@ -7741,41 +7809,61 @@ function precargarSemanasRecientes(){
   siguiente();
 }
 
-function cargarLotesBackground(sem, desde, regsAcum, callback){
+function cargarLotesBackground(sem, desde, regsAcum, callback, anio){
+  var anioSem=parseInt(anio,10)||ANIO_ACTIVO;
   fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({
-    accion:'getRegistros', anio:ANIO_ACTIVO, sem:sem, desde:desde
+    accion:'getRegistros', anio:anioSem, sem:sem, desde:desde
   })})
   .then(function(r){return r.json();})
   .then(function(data){
     if(!data.ok){if(callback)callback();return;}
     var ids=new Set(TD_REGS_CACHE.map(regClave));
     (data.registros||[]).forEach(function(r){var _k=regClave(r); if(!ids.has(_k)){TD_REGS_CACHE.push(r);ids.add(_k);}regsAcum.push(r);});
-    if(data.hayMas && (data.registros&&data.registros.length) && data.siguienteFila>desde) cargarLotesBackground(sem, data.siguienteFila, regsAcum, callback);
-    else {setSemanaCache(sem, regsAcum);if(callback)callback();}
+    if(data.hayMas && (data.registros&&data.registros.length) && data.siguienteFila>desde) cargarLotesBackground(sem, data.siguienteFila, regsAcum, callback, anioSem);
+    else {setSemanaCache(sem, regsAcum, anioSem);if(callback)callback();}
   }).catch(function(){if(callback)callback();});
 }
 
 // ── CACHÉ PERSISTENTE EN LOCALSTORAGE ──
-var SEM_CACHE_VERSION='v1';
+// La llave lleva el AÑO. Sin él, la semana 01 de 2026 y la de 2027 comparten
+// el mismo espacio, y la que estuviera guardada se le entrega a la otra: en el
+// cruce de año eso le mete a una nómina los registros del año equivocado.
+var SEM_CACHE_VERSION='v2';
 var SEM_CACHE_TTL=3600000; // 1 hora
 
-function getSemanaCache(sem){
+function semCacheKey(sem, anio){
+  var a=parseInt(anio,10) || (typeof ANIO_ACTIVO!=='undefined' ? ANIO_ACTIVO : 0);
+  return 'sem_'+SEM_CACHE_VERSION+'_'+a+'_'+String(sem).padStart(2,'0');
+}
+function getSemanaCache(sem, anio){
   try{
-    var raw=localStorage.getItem('sem_'+SEM_CACHE_VERSION+'_'+sem);
+    var raw=localStorage.getItem(semCacheKey(sem, anio));
     if(!raw) return null;
     var data=JSON.parse(raw);
     if(Date.now()-data.t>SEM_CACHE_TTL) return null;
     return data.regs;
   }catch(e){return null;}
 }
-function setSemanaCache(sem, regs){
+function setSemanaCache(sem, regs, anio){
   try{
-    localStorage.setItem('sem_'+SEM_CACHE_VERSION+'_'+sem, JSON.stringify({t:Date.now(),regs:regs}));
+    localStorage.setItem(semCacheKey(sem, anio), JSON.stringify({t:Date.now(),regs:regs}));
   }catch(e){/* localStorage lleno, ignorar */}
 }
-function clearSemanaCache(sem){
-  try{localStorage.removeItem('sem_'+SEM_CACHE_VERSION+'_'+sem);}catch(e){}
+function clearSemanaCache(sem, anio){
+  try{localStorage.removeItem(semCacheKey(sem, anio));}catch(e){}
 }
+// Al subir de v1 a v2 quedan las llaves viejas ocupando espacio: se barren una
+// sola vez, porque son las que podían entregar el año equivocado.
+(function(){
+  try{
+    var viejas=[];
+    for(var i=0;i<localStorage.length;i++){
+      var k=localStorage.key(i);
+      if(k && k.indexOf('sem_v1_')===0) viejas.push(k);
+    }
+    viejas.forEach(function(k){ localStorage.removeItem(k); });
+  }catch(e){}
+})();
 
 // Mostrar mensaje de progreso en la tabla del módulo activo
 function showProgreso(msg){
@@ -7797,9 +7885,12 @@ function hideProgreso(){
 }
 
 // Carga TODOS los registros de una semana en lotes hasta tenerlos completos
-function cargarSemanaCompleta(sem, callback){
+function cargarSemanaCompleta(sem, anio, callback){
+  // El año es opcional: quien no lo pase sigue trabajando sobre el año activo.
+  if(typeof anio==='function'){ callback=anio; anio=null; }
+  var anioSem=parseInt(anio,10)||ANIO_ACTIVO;
   // Verificar caché localStorage primero
-  var cached=getSemanaCache(sem);
+  var cached=getSemanaCache(sem, anioSem);
   if(cached&&cached.length){
     var ids=new Set(TD_REGS_CACHE.map(regClave));
     cached.forEach(function(r){var _k=regClave(r); if(!ids.has(_k)){TD_REGS_CACHE.push(r);ids.add(_k);}});
@@ -7809,7 +7900,7 @@ function cargarSemanaCompleta(sem, callback){
 
   showProgreso('Cargando registros de Sem '+parseInt(sem)+' (lote 1)...');
   fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({
-    accion:'getRegistros', anio:ANIO_ACTIVO, sem:sem||'', desde:2
+    accion:'getRegistros', anio:anioSem, sem:sem||'', desde:2
   })})
   .then(function(r){return r.json();})
   .then(function(data){
@@ -7818,19 +7909,20 @@ function cargarSemanaCompleta(sem, callback){
     var ids=new Set(TD_REGS_CACHE.map(regClave));
     regsAcumulados.forEach(function(r){var _k=regClave(r); if(!ids.has(_k)){TD_REGS_CACHE.push(r);ids.add(_k);}});
     if(data.hayMas){
-      cargarSemanaCompletaSiguiente(sem, data.siguienteFila, 2, regsAcumulados, callback);
+      cargarSemanaCompletaSiguiente(sem, data.siguienteFila, 2, regsAcumulados, callback, anioSem);
     } else {
-      setSemanaCache(sem, regsAcumulados);
+      setSemanaCache(sem, regsAcumulados, anioSem);
       hideProgreso();
       if(callback) callback(true);
     }
   }).catch(function(){hideProgreso();if(callback)callback(false);});
 }
 
-function cargarSemanaCompletaSiguiente(sem, desde, lote, regsAcumulados, callback){
+function cargarSemanaCompletaSiguiente(sem, desde, lote, regsAcumulados, callback, anio){
+  var anioSem=parseInt(anio,10)||ANIO_ACTIVO;
   showProgreso('Cargando registros de Sem '+parseInt(sem)+' (lote '+lote+')...');
   fetch(APPS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({
-    accion:'getRegistros', anio:ANIO_ACTIVO, sem:sem||'', desde:desde
+    accion:'getRegistros', anio:anioSem, sem:sem||'', desde:desde
   })})
   .then(function(r){return r.json();})
   .then(function(data){
@@ -7841,9 +7933,9 @@ function cargarSemanaCompletaSiguiente(sem, desde, lote, regsAcumulados, callbac
       regsAcumulados.push(r);
     });
     if(data.hayMas){
-      cargarSemanaCompletaSiguiente(sem, data.siguienteFila, lote+1, regsAcumulados, callback);
+      cargarSemanaCompletaSiguiente(sem, data.siguienteFila, lote+1, regsAcumulados, callback, anioSem);
     } else {
-      setSemanaCache(sem, regsAcumulados);
+      setSemanaCache(sem, regsAcumulados, anioSem);
       hideProgreso();
       if(callback) callback(true);
     }
@@ -8452,34 +8544,39 @@ function calcNom(){
   var qna=QNAS.find(function(q){return q.id===qId;});
   if(!qna){alert('Selecciona una quincena válida');return;}
 
-  var semIds=qna.sems.map(function(s){return s.s.padStart(2,'0');});
+  // Cada semana con SU año: la 02 quincena de diciembre usa las semanas 51 y
+  // 52 de 2026 y la 01 de 2027, y pedirlas todas con el mismo año trae los
+  // registros equivocados o ninguno.
+  var qSems=qnaSemanas(qna);
   var btn=document.getElementById('nom-btn');
   var tb=document.getElementById('nom-tb');
 
   // Siempre limpiar caché de estas semanas para traer datos frescos
-  semIds.forEach(function(s){clearSemanaCache(s);});
+  qSems.forEach(function(q){clearSemanaCache(q.sem, q.anio);});
   // Limpiar de TODOS los cachés en memoria
-  TD_REGS_CACHE=TD_REGS_CACHE.filter(function(r){return!semIds.includes(r.sem.padStart(2,'0'));});
-  MR_CACHE=MR_CACHE.filter(function(r){return!semIds.includes(r.sem.padStart(2,'0'));});
-  REGS=REGS.filter(function(r){return!semIds.includes(r.sem.padStart(2,'0'));});
+  TD_REGS_CACHE=TD_REGS_CACHE.filter(function(r){return!enSemanasQna(qSems,r);});
+  MR_CACHE=MR_CACHE.filter(function(r){return!enSemanasQna(qSems,r);});
+  REGS=REGS.filter(function(r){return!enSemanasQna(qSems,r);});
 
   // Siempre cargar todas las semanas (caché ya limpiado arriba)
-  var faltantes=semIds.slice();
+  var faltantes=qSems.map(function(q){return {sem:q.sem, anio:q.anio};});
 
   // Y la semana ANTERIOR a la quincena. Un turno de noche que arranca el día
   // antes de que empiece la quincena deja su madrugada (12am-6am) dentro de
   // ella, y esas horas cuentan para el auxilio de transporte. Si no se carga
   // esa semana, el turno no aparece y al trabajador le queda faltando un día
   // de auxilio sin que nada lo avise.
+  // En el cruce de año la anterior a la 01 es la ÚLTIMA del año pasado.
   (function(){
-    var p=parseInt(semIds[0],10);
-    if(!p || p<=1) return;                 // semana 1: ese turno sería del año anterior
-    var sa=String(p-1).padStart(2,'0');
-    if(semIds.includes(sa)) return;
+    if(!qSems.length) return;
+    var ant=semanaAnterior(qSems[0].sem, qSems[0].anio);
+    if(!ant) return;
+    if(enSemanasQna(qSems, {sem:ant.sem, anio:ant.anio})) return;
     var yaEsta=getAllRegs().some(function(r){
-      return String(r.sem).padStart(2,'0')===sa;
+      return String(r.sem).padStart(2,'0')===ant.sem &&
+             (!parseInt(r.anio,10) || parseInt(r.anio,10)===ant.anio);
     });
-    if(!yaEsta) faltantes.push(sa);
+    if(!yaEsta) faltantes.push(ant);
   })();
   if(btn){btn.textContent='⏳ Cargando ('+faltantes.length+' semanas)...';btn.disabled=true;}
   if(tb) tb.innerHTML='<tr><td colspan="14" style="text-align:center;padding:30px;color:var(--g3)">⏳ Cargando registros completos de las semanas de la quincena...<br><small>Espera un momento, esto solo ocurre la primera vez</small></td></tr>';
@@ -8491,35 +8588,40 @@ function calcNom(){
       if(btn){btn.textContent='⏳ Horas de vigilancia...';}
       cargarVigHorasSem(function(){
         if(btn){btn.textContent='Calcular nómina';btn.disabled=false;}
-        calcNomRender(qna, semIds, filtCo, filtSede);
+        calcNomRender(qna, qSems, filtCo, filtSede);
       });
       return;
     }
-    var sem=pendientes.shift();
+    var pend=pendientes.shift();
     var restantes=pendientes.length;
-    if(btn) btn.textContent='⏳ Sem '+parseInt(sem)+' ('+(total-restantes)+'/'+total+')...';
-    cargarSemanaCompleta(sem, function(){
+    var variosAnios=faltantes.some(function(f){return f.anio!==faltantes[0].anio;});
+    if(btn) btn.textContent='⏳ Sem '+parseInt(pend.sem)
+      +(variosAnios?' de '+pend.anio:'')+' ('+(total-restantes)+'/'+total+')...';
+    cargarSemanaCompleta(pend.sem, pend.anio, function(){
       cargarSiguiente();
     });
   }
   cargarSiguiente();
 }
 
-function calcNomRender(qna, semIds, filtCo, filtSede){
-  var allR=getAllRegs().filter(function(r){return semIds.includes(r.sem)&&(!filtCo||r.coord===filtCo);});
+// qSems: [{sem, anio, d}] — cada semana de la quincena con el año al que
+// pertenece en el calendario de semanas.
+function calcNomRender(qna, qSems, filtCo, filtSede){
+  var allR=getAllRegs().filter(function(r){return enSemanasQna(qSems,r)&&(!filtCo||r.coord===filtCo);});
   var PAGO_FESTIVO=NOM_CFG.dom||68091;
 
   // ── 2. Agrupar por empleado → semana → días trabajados, novedades, pago, alim ──
   var byE={};
   var vigNorteByEmp={}; // acumular turnos vigilancia NORTE por empleado
   // Pre-calcular qué días de cada semana caen en esta quincena
+  // La llave lleva el AÑO: en diciembre la quincena puede tener la semana 52
+  // de un año y la 01 del siguiente, y sin el año se confundirían.
   var semDiasEnQna={};
   var diasSemana={'L':1,'M':2,'MI':3,'J':4,'V':5,'S':6,'D':7};
-  qna.sems.forEach(function(sd,semIdx){
-    var sk=sd.s.padStart(2,'0');
+  qSems.forEach(function(sd,semIdx){
     var dQna=sd.d;
     var esPrimera=(semIdx===0);
-    semDiasEnQna[sk]=function(dia){
+    semDiasEnQna[sd.anio+'_'+sd.sem]=function(dia){
       var diaN=diasSemana[dia]||7;
       if(dQna>=7) return true;
       if(esPrimera) return diaN>=(7-dQna+1); // últimos dQna días
@@ -8527,10 +8629,22 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
     };
   });
 
-  // ¿Este día (semana + día) cae dentro de la quincena que se está liquidando?
-  function enQnaDia(sem, dia){
-    var ch = semDiasEnQna[String(parseInt(sem, 10)).padStart(2, '0')];
-    return !!(ch && ch(dia));
+  // ¿Este día (semana + día + año) cae dentro de la quincena que se liquida?
+  // Sin año se prueba contra todos los años de la quincena, para registros
+  // viejos que no lo traen.
+  function enQnaDia(sem, dia, anio){
+    var sk=String(parseInt(sem, 10)).padStart(2, '0');
+    var a=parseInt(anio, 10) || 0;
+    if(a){
+      var ch=semDiasEnQna[a+'_'+sk];
+      return !!(ch && ch(dia));
+    }
+    for(var i=0;i<qSems.length;i++){
+      if(qSems[i].sem!==sk) continue;
+      var f=semDiasEnQna[qSems[i].anio+'_'+sk];
+      if(f && f(dia)) return true;
+    }
+    return false;
   }
 
   // Turnos de vigilancia que arrancan el día ANTES de que empiece la quincena.
@@ -8546,11 +8660,11 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
   getAllRegs().forEach(function(r){
     if(!r.esVig) return;
     if(filtCo && r.coord !== filtCo) return;
-    if(enQnaDia(r.sem, r.dia)) return;            // ese turno ya está en la quincena
+    if(enQnaDia(r.sem, r.dia, r.anio)) return;    // ese turno ya está en la quincena
     var p = vigHorasPorDia(r);
     if(p.sig <= 0) return;                        // ese turno no pasa de medianoche
-    var sig = vigDiaSiguiente(r.sem, r.dia);
-    if(!sig || !enQnaDia(sig.sem, sig.dia)) return;
+    var sig = vigDiaSiguiente(r.sem, r.dia, r.anio);
+    if(!sig || !enQnaDia(sig.sem, sig.dia, sig.anio)) return;
     (vigBordeByEmp[r.ced] = vigBordeByEmp[r.ced] || []).push(r);
   });
 
@@ -8566,9 +8680,10 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
       // pago se liquide por el lado de vigilancia.
       if(!byE[r.ced].sems[r.sem]) byE[r.ced].sems[r.sem]=nuevaSemana();
       byE[r.ced].sems[r.sem].diasVig.add(r.dia);
-      // Para el PAGO solo se toma si el día cae en el rango de esta quincena
-      var checker=semDiasEnQna[r.sem.padStart(2,'0')];
-      if(checker&&!checker(r.dia)) return; // este día no cae en la quincena
+      // Para el PAGO solo se toma si el día cae en el rango de esta quincena.
+      // Va por (semana, día, año): la llave del mapa lleva el año porque una
+      // quincena de diciembre puede tener la 52 de un año y la 01 del siguiente.
+      if(!enQnaDia(r.sem, r.dia, r.anio)) return; // este día no cae en la quincena
       if(!vigNorteByEmp[r.ced]) vigNorteByEmp[r.ced]=[];
       vigNorteByEmp[r.ced].push(r);
       return;
@@ -8576,7 +8691,7 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
     if(!byE[r.ced].sems[r.sem]) byE[r.ced].sems[r.sem]=nuevaSemana();
     if(r.tipo==='labor'){
       // Recalcular domFest por fecha real (no confiar en lo guardado en Sheets)
-      var fechaReal=getFecha(r.sem,r.dia);
+      var fechaReal=getFecha(r.sem,r.dia,r.anio);
       var esDomFestReal=esDomFest(fechaReal);
       var esDomingo=fechaReal.getDay()===0; // solo domingo es 0
       var esFestivoLSReal=esFestivoLSab(fechaReal); // festivo L-S (no domingo)
@@ -8609,7 +8724,7 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
     }
     // VACIO = día festivo L-V sin actividad → pago SEPARADO (no entra al salario)
     if(r.tipo==='vacio'){
-      var fechaVac=getFecha(r.sem,r.dia);
+      var fechaVac=getFecha(r.sem,r.dia,r.anio);
       var esFestivo=esFestivoLSab(fechaVac);
       if(esFestivo){
         // Deduplicar: si ya se registró este día como festivo L-S, no sumar de nuevo
@@ -8640,15 +8755,15 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
 
     // ── DETECTAR si el trabajador tiene reportes en alguna semana de la quincena ──
     var tieneAlgunReporteEnQna=false;
-    qna.sems.forEach(function(sd){
-      var sk=sd.s.padStart(2,'0');
+    qSems.forEach(function(sd){
+      var sk=sd.sem;
       if(emp.sems[sk] && (emp.sems[sk].dias.size>0 || (emp.sems[sk].domingos && Object.keys(emp.sems[sk].domingos).length>0))){
         tieneAlgunReporteEnQna=true;
       }
     });
 
-    qna.sems.forEach(function(sd){
-      var sk=sd.s.padStart(2,'0');
+    qSems.forEach(function(sd){
+      var sk=sd.sem;
       var sD=emp.sems[sk];
 
       // ⚠️ CASO ESPECIAL: el trabajador NO tiene reporte en esta semana,
@@ -8656,7 +8771,7 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
       // Si los días de la quincena en esta semana son SOLO festivos L-S,
       // contar esos festivos como aux. transporte (fantasma).
       if(!sD && tieneAlgunReporteEnQna){
-        var checker=semDiasEnQna[sk];
+        var checker=semDiasEnQna[sd.anio+'_'+sk];
         var dQna=sd.d;
         var diasDeSemEnQna=['L','M','MI','J','V','S','D'].filter(function(d){return checker(d);});
         var festivosEnVentana=diasDeSemEnQna.filter(function(d){
@@ -8739,7 +8854,7 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
       //
       // 🔧 EXCEPCIÓN: si trabajó L-S completo SIN dominical (divisor=7), el día restante (D)
       // SÍ aporta ÷7×1 a esta quincena aunque no se haya trabajado. Es el día de descanso pagado.
-      var checker=semDiasEnQna[sk];
+      var checker=semDiasEnQna[sd.anio+'_'+sk];
       if(checker){
         var diasReportadosSem=new Set();
         Array.from(diasSet).forEach(function(d){diasReportadosSem.add(d);});
@@ -8999,7 +9114,7 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
       //   → se paga en esta quincena si dQna=7 (semana completa)
       //     O si es primera semana parcial y dQna cubre el domingo (dQna=7 siempre lo cubre)
       //     O si la quincena paga hasta el domingo (primera semana: últimos dQna días incluyen día 7)
-      var semIdx=qna.sems.indexOf(sd);
+      var semIdx=qSems.indexOf(sd);
       var esPrimeraSem=(semIdx===0);
       var domSem=0, ajSem=0;
       var domsObj=sD.domingos||{};
@@ -9077,37 +9192,37 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
        .concat(vigBorde.map(function(t){return {t:t,deAqui:false};}))
        .forEach(function(par){
         var t=par.t, deAqui=par.deAqui;
-        var fechaDia=getFecha(t.sem,t.dia);
+        var fechaDia=getFecha(t.sem,t.dia,t.anio);
         var hd=t.vigHd||0,hn=t.vigHn||0;
         var festDia=esDomFest(fechaDia);
         var fechaSig=new Date(fechaDia.getTime()+24*3600*1000);
         var festSig=esDomFest(fechaSig);
         var base=fechaDia.getTime();
-        var sig=vigDiaSiguiente(t.sem,t.dia);
+        var sig=vigDiaSiguiente(t.sem,t.dia,t.anio);
 
         // 1h nocturna 6pm-7pm → diurna del día registrado
         if(hn>0){hd+=1;hn-=1;}
 
         // Horas diurnas (6am-7pm del día registrado)
         if(hd>0) segmentos.push({h:hd,fest:festDia,tipo:'D',dia:t.dia,sem:t.sem,deAqui:deAqui,
-                                 qsem:t.sem,qdia:t.dia,ts:base+6*3600000});
+                                 qsem:t.sem,qdia:t.dia,qanio:t.anio,ts:base+6*3600000});
         // Horas nocturnas 7pm-12am (del día registrado)
         var hn1=Math.min(5,hn);
         if(hn1>0) segmentos.push({h:hn1,fest:festDia,tipo:'N',dia:t.dia,sem:t.sem,deAqui:deAqui,
-                                  qsem:t.sem,qdia:t.dia,ts:base+19*3600000});
+                                  qsem:t.sem,qdia:t.dia,qanio:t.anio,ts:base+19*3600000});
         // Horas nocturnas 12am-6am: son del día SIGUIENTE, y por eso pueden
         // caer en otra quincena distinta a la del turno.
         var hn2=hn-hn1;
         if(hn2>0) segmentos.push({h:hn2,fest:festSig,tipo:'N',dia:'sig_'+t.dia,sem:t.sem,deAqui:deAqui,
                                   qsem:sig?sig.sem:t.sem,qdia:sig?sig.dia:t.dia,
-                                  ts:base+24*3600000});
+                                  qanio:sig?sig.anio:t.anio,ts:base+24*3600000});
       });
 
       // ── Paso 1a: quedarse solo con lo que de verdad cayó en esta quincena ──
       // Entran las madrugadas del turno anterior y salen las del último día,
       // que ya son de la quincena que viene.
       segmentos=segmentos.filter(function(sg){
-        var dentro=enQnaDia(sg.qsem,sg.qdia);
+        var dentro=enQnaDia(sg.qsem,sg.qdia,sg.qanio);
         // Solo se cuenta como "salió" lo que era de un turno de esta quincena,
         // y como "entró" lo que vino de un turno de la quincena anterior.
         if(!dentro){ if(sg.deAqui) horasFuera+=sg.h; return false; }
@@ -9234,7 +9349,7 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
     allR.forEach(function(reg){
       if(String(reg.ced)!==String(emp.ced)) return;
       if(reg.tipo!=='novedad') return;
-      if(!semIds.includes(reg.sem)) return;   // solo las semanas de esta quincena
+      if(!enSemanasQna(qSems, reg)) return;   // solo las semanas de esta quincena
       var cod=String(reg.nov||'').trim().toUpperCase(); if(!cod) return;
       var k=cod;
       if(!novsQ[k]) novsQ[k]={cod:cod, nom:(typeof getNov==='function'?getNov(cod):cod), dias:0, detalle:[]};
@@ -9270,7 +9385,7 @@ function calcNomRender(qna, semIds, filtCo, filtSede){
   document.getElementById('nom-res').style.display='block';
   NOM_ROWS_CACHE=rows;
   // Guardar las semanas de la quincena para que renderNomRows pueda mostrar columnas por semana
-  window.NOM_QNA_SEMS=qna.sems.map(function(s){return String(parseInt(s.s));});
+  window.NOM_QNA_SEMS=qSems.map(function(s){return String(parseInt(s.sem));});
   // Guardar contexto de la quincena para el panel de Cuadre
   window.NOM_QNA_OBJ=qna;
   window.NOM_FILT_SEDE=filtSede||'';
@@ -12324,7 +12439,7 @@ function saveME(){
       if(!Array.isArray(arr)) return;
       arr.forEach(function(x){ if(x && x.id===idReg) Object.assign(x, nuevo); });
     });
-    if(typeof clearSemanaCache==='function'&&srcCache[idx].sem) clearSemanaCache(srcCache[idx].sem);
+    if(typeof clearSemanaCache==='function'&&srcCache[idx].sem) clearSemanaCache(srcCache[idx].sem, srcCache[idx].anio);
     closeME(); carTodos();
     // Mostrar lo que REALMENTE quedó guardado en la base (verificación del servidor)
     var g=data.guardado;
@@ -12746,8 +12861,8 @@ function calcVigDesdeRegs(){
   var qId=document.getElementById('nom-q')&&document.getElementById('nom-q').value;
   var qna=QNAS.find(function(q){return q.id===qId;});
   if(!qna){alert('Selecciona primero la quincena');return;}
-  var semIds=qna.sems.map(function(s){return s.s.padStart(2,'0');});
-  var vigRegs=getAllRegs().filter(function(r){return semIds.includes(r.sem)&&r.esVig===true;});
+  var qSems=qnaSemanas(qna);   // cada semana con su año (la 01 puede ser del año siguiente)
+  var vigRegs=getAllRegs().filter(function(r){return enSemanasQna(qSems,r)&&r.esVig===true;});
   if(!vigRegs.length){alert('No hay registros de Vigilancia Maquinaria en la quincena '+qna.n);return;}
   var added=0;
   vigRegs.forEach(function(r){
@@ -13531,10 +13646,10 @@ function calcIco(){
   var qna=QNAS.find(function(q){return q.id===qId;});
   if(!qna){alert('Selecciona una quincena');return;}
 
-  var semIds=qna.sems.map(function(s){return s.s.padStart(2,'0');});
+  var qSems=qnaSemanas(qna);   // cada semana con su año
 
   // Cargar registros si no están en memoria
-  var enMem=REGS.filter(function(r){return semIds.includes(r.sem);});
+  var enMem=REGS.filter(function(r){return enSemanasQna(qSems,r);});
   if(!enMem.length){
     var btn=document.querySelector('#nom-ico .btn.bn');
     if(btn){btn.textContent='⏳ Cargando...';btn.disabled=true;}
@@ -13551,7 +13666,7 @@ function calcIco(){
   }
 
   var regsQna=getAllRegs().filter(function(r){
-    return semIds.includes(r.sem) && (!filtSede||r.sede===filtSede);
+    return enSemanasQna(qSems,r) && (!filtSede||r.sede===filtSede);
   });
 
   // Agrupar por coordinador
@@ -14075,14 +14190,14 @@ function calcNomCons(){
   var qna=QNAS.find(function(q){return q.id===qId;});
   if(!qna){alert('Selecciona una quincena');return;}
 
-  var semIds=qna.sems.map(function(s){return s.s.padStart(2,'0');});
+  var qSems=qnaSemanas(qna);   // cada semana con su año
   // Cargar semanas faltantes
   var cacheKeyNc='nom_loaded_'+qId;
   if(!window[cacheKeyNc]){
     var btnNc=document.getElementById('nc-btn');
     if(btnNc){btnNc.textContent='⏳ Cargando registros completos...';btnNc.disabled=true;}
     window[cacheKeyNc]=true;
-    cargarSemanasMultiples(semIds.slice(), function(){
+    cargarSemanasMultiples(qSems.map(function(q){return q.sem;}), function(){
       if(btnNc){btnNc.textContent='Consolidar';btnNc.disabled=false;}
       calcNomCons();
     });
@@ -14090,7 +14205,7 @@ function calcNomCons(){
   }
 
   var regs=getAllRegs().filter(function(r){
-    if(!semIds.includes(r.sem)) return false;
+    if(!enSemanasQna(qSems,r)) return false;
     if(r.tipo==='nota') return false;
     if(filtCo&&r.coord!==filtCo) return false;
     return true;
